@@ -68,6 +68,7 @@ final class Manager: ObservableObject {
         ZenCapability.evaluate(on: os, supportedMajors: [15, 26], requiresAccessibility: true, trusted: trusted)
     }
     var supported: Bool { menuAccess != .unsupportedSystem }
+    var showsHidingControls: Bool { supported && (!hidden.isEmpty || customLayout) }
     var canManage: Bool { menuAccess == .available && emergencyAvailable }
 
     init(preview: ZenServices? = nil, os: ZenOSVersion = .current) {
@@ -90,6 +91,7 @@ final class Manager: ObservableObject {
         paused = defaults.bool(forKey:"paused")
         order = defaults.stringArray(forKey:"order") ?? []
         size = Scale(rawValue: defaults.integer(forKey:"size")) ?? .medium
+        guard supported else { return }
         // AppKit saves the divider's last folded position. On a fresh launch
         // it may put unrelated items on the hidden side before the first scan.
         // Keep the user's button position, reset only the internal divider.
@@ -102,6 +104,7 @@ final class Manager: ObservableObject {
     }
 
     func refresh() {
+        guard supported else { return }
         let rows = Item.bar()
         let items = rows.filter { $0.key != nil }
         let groups = Dictionary(grouping:items) { $0.key! }
@@ -295,7 +298,7 @@ final class Manager: ObservableObject {
     }
 
     func resume() {
-        guard !busy else { return }
+        guard canManage, !busy else { return }
         layoutRecovery = LayoutRecovery()
         beginHiding()
     }
@@ -307,7 +310,7 @@ final class Manager: ObservableObject {
     }
 
     func tick() {
-        guard !busy, !activeMenu else { return }
+        guard supported, !busy, !activeMenu else { return }
         let access = ZenPermissions.live.isTrusted
         if trusted != access {
             trusted = access

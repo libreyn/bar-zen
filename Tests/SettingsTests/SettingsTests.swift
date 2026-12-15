@@ -15,7 +15,16 @@ final class SettingsTests: XCTestCase {
             XCTAssertEqual(model.supported, allowed)
             XCTAssertEqual(model.menuAccess, allowed ? .needsAccessibility : .unsupportedSystem)
             XCTAssertFalse(model.canManage)
+            model.hidden = ["saved": "Saved icon"]
+            XCTAssertEqual(model.showsHidingControls, allowed)
             if !allowed {
+                model.paused = true
+                model.resume()
+                model.tick()
+                model.refresh()
+                XCTAssertTrue(model.paused)
+                XCTAssertEqual(model.hidden, ["saved": "Saved icon"])
+                XCTAssertTrue(model.tiles.isEmpty)
                 model.closePanel = { XCTFail("Unsupported systems must not prompt for access") }
                 model.permissions()
             }

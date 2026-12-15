@@ -31,7 +31,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         ZenStatusMenu.configure(model.button, product: "BarZen", fallback: "menubar.rectangle",
                                 target: self, action: #selector(toggle))
         var type = EventTypeSpec(eventClass:OSType(kEventClassKeyboard),eventKind:UInt32(kEventHotKeyPressed))
-        if InstallEventHandler(GetApplicationEventTarget(), emergency, 1, &type, nil, nil) == noErr {
+        if model.supported, InstallEventHandler(GetApplicationEventTarget(), emergency, 1, &type, nil, nil) == noErr {
             hotkey = ZenShortcut(keyCode: kVK_ANSI_H, modifiers: UInt32(controlKey | optionKey | cmdKey),
                                  signature: 0x425A454E)
         }
@@ -43,6 +43,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             if self?.panel.isVisible == true && event.keyCode == 53 { self?.dismiss(); return nil }
             return event
+        }
+        guard model.supported else {
+            if !UserDefaults.standard.bool(forKey:"welcomed") { present() }
+            return
         }
         if UserDefaults.standard.bool(forKey:"unclean") {
             model.recover("BarZen quit unexpectedly. Hiding is paused.")
@@ -77,6 +81,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return .terminateLater
     }
     func applicationWillTerminate(_ notification:Notification) {
+        guard model.supported else { return }
         model.expand()
         UserDefaults.standard.set(false,forKey:"unclean")
         hotkey = nil
@@ -89,7 +94,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if ZenStatusMenu.isSecondaryClick(NSApp.currentEvent) {
             dismiss()
             let menu = NSMenu()
-            if !model.hidden.isEmpty || model.customLayout {
+            if model.showsHidingControls {
                 let action = menu.addItem(withTitle: model.paused ? "Resume Hiding" : "Show All and Pause",
                                           action: #selector(toggleHiding), keyEquivalent: "")
                 action.target = self
@@ -128,7 +133,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let button = model.button.button, let window = button.window,
               let screen = window.screen ?? NSScreen.main else { return }
         let rect = screen.visibleFrame
-        let anchor = Item.bar().first { $0.id == model.buttonID && $0.visible }?.point.x
+        let anchor = model.supported ? Item.bar().first { $0.id == model.buttonID && $0.visible }?.point.x : nil
         let x = min(max(rect.minX+6,(anchor ?? window.frame.midX)-size.width/2),rect.maxX-size.width-6)
         panel.setFrame(CGRect(x:floor(x),y:rect.maxY-ceil(size.height)-6,width:size.width,height:ceil(size.height)),display:true)
     }

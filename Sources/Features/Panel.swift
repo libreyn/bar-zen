@@ -19,7 +19,7 @@ struct Dashboard: View {
                 ZenSettingsButton(action: openSettings)
             }.padding(.horizontal,8).frame(height:27)
             if !model.supported {
-                Text("This version of macOS is not supported.").font(.callout)
+                Text("Menu bar management requires macOS 15 or 26.").font(.callout)
             } else if !model.emergencyAvailable {
                 Text("Hiding paused because ⌃⌥⌘H is unavailable.").font(.callout)
             } else if !model.trusted {
@@ -32,7 +32,9 @@ struct Dashboard: View {
             if let message = model.message {
                 Text(message).font(.callout).fixedSize(horizontal:false,vertical:true).foregroundStyle(.secondary)
             }
-            if shown.isEmpty {
+            if !model.supported {
+                Button("Open Settings…", action: openSettings)
+            } else if shown.isEmpty {
                 VStack(spacing:10) {
                     Image(systemName:"menubar.arrow.up.rectangle").font(.system(size:27)).foregroundStyle(.secondary)
                     Text("No hidden icons").font(.headline)
@@ -56,7 +58,7 @@ struct Dashboard: View {
                 }.frame(height:min(288,CGFloat(rows * (model.size.rawValue + 36) + 8)))
                     .background(fill,in:RoundedRectangle(cornerRadius:13))
             }
-            if !model.hidden.isEmpty || model.customLayout {
+            if model.showsHidingControls {
                 Button {
                     if model.paused { model.resume() } else { model.recover() }
                 } label: {
@@ -85,7 +87,7 @@ struct BarSettings: View {
                     permissions: model.permissions, initial: initial) { _ in
             layout
         } footer: {
-            if !model.hidden.isEmpty || model.customLayout {
+            if model.showsHidingControls {
                 Button {
                     if model.paused { model.resume() } else { model.recover() }
                 } label: {
@@ -105,7 +107,12 @@ struct BarSettings: View {
         let fill = Color.primary.opacity(scheme == .dark ? 0.075 : 0.05)
         return VStack(spacing: 12) {
             if !model.supported {
-                Text("This version of macOS is not supported.")
+                VStack(spacing: 8) {
+                    Image(systemName: "menubar.rectangle").font(.title)
+                    Text("Menu bar management requires macOS 15 or 26.").font(.headline)
+                    Text("Your saved layout is unchanged. Check for updates in System.")
+                        .foregroundStyle(.secondary)
+                }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 24)
             } else if !model.trusted {
                 Button("Enable Accessibility to move icons…", action: model.permissions)
             } else if !model.emergencyAvailable {
@@ -114,15 +121,17 @@ struct BarSettings: View {
             if let message = model.message {
                 Text(message).font(.callout).foregroundStyle(.secondary)
             }
-            LayoutEditor(model:model, fill:fill)
-            HStack {
-                Label("Icon size", systemImage: "square.grid.2x2")
-                Spacer()
-                Picker("Icon size", selection: $model.size) {
-                    ForEach(Scale.allCases, id: \.self) { Text($0.label).tag($0) }
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 208)
-            }.padding(.horizontal, 14).frame(height: 46)
-                .background(fill, in: RoundedRectangle(cornerRadius: 12))
+            if model.supported {
+                LayoutEditor(model:model, fill:fill)
+                HStack {
+                    Label("Icon size", systemImage: "square.grid.2x2")
+                    Spacer()
+                    Picker("Icon size", selection: $model.size) {
+                        ForEach(Scale.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }.labelsHidden().pickerStyle(.segmented).frame(width: 208)
+                }.padding(.horizontal, 14).frame(height: 46)
+                    .background(fill, in: RoundedRectangle(cornerRadius: 12))
+            }
             Spacer(minLength: 0)
         }.padding(20)
     }
