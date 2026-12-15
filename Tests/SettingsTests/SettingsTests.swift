@@ -73,6 +73,32 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(preferences.object(forKey: "paused") as? Bool, false)
     }
 
+    @MainActor func testSystemFooterRespondsToSavedIconsOnlyOnSupportedSystems() throws {
+        // A single action in the footer can fall below the full-window comparison threshold.
+        for major in [26, 27] {
+            let services = ZenServices(previewLogin: .off, trusted: true, updates: .automatic)
+            let model = Manager(preview: services, os: ZenOSVersion(major))
+            let footer = BarSettings(model: model, initial: .system)
+                .frame(width: ZenMetrics.settingsWidth, height: ZenMetrics.footerHeight, alignment: .bottom)
+                .clipped()
+            for dark in [false, true] {
+                model.hidden = [:]
+                let empty = try ZenSnapshot.render(footer, dark: dark)
+                model.hidden = ["saved": "Saved icon"]
+                let saved = try ZenSnapshot.render(footer, dark: dark)
+                if major == 27 {
+                    try ZenSnapshot.compare(saved, to: empty)
+                } else {
+                    XCTAssertThrowsError(try ZenSnapshot.compare(saved, to: empty)) { error in
+                        guard case ZenSnapshot.Failure.mismatch = error else {
+                            return XCTFail("Expected the hiding action to appear, got \(error)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @MainActor
     func testSettingsInBothAppearances() throws {
         _ = NSApplication.shared
