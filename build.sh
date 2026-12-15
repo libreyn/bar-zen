@@ -2,11 +2,23 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export LC_ALL=C
+mode=${1:-dev}
+out=dist
+case "$mode" in
+    dev) if [[ $# -gt 0 ]]; then unset SIGN_IDENTITY; fi ;;
+    release)
+        [[ "$(uname -m)" == arm64 ]] || { echo "Release on Apple silicon" >&2; exit 1; }
+        ./notarize.sh check
+        out=dist/release
+        ;;
+    *) echo "Usage: ./build.sh [dev|release]" >&2; exit 2 ;;
+esac
+mkdir -p "$out"
 swift build -c release
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 app="$stage/image/BarZen.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" dist
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$(swift build -c release --show-bin-path)/BarZen" "$app/Contents/MacOS/"
 sparkle=$(find .build/artifacts -type d -name Sparkle.xcframework -print -quit)
 test -n "$sparkle"
@@ -26,14 +38,21 @@ done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/AppIcon.icns"
 cp Resources/MenuBarTemplate*.png "$app/Contents/Resources/"
 xattr -cr "$app"
-codesign --force --sign "${SIGN_IDENTITY:--}" "$app"
-codesign --verify --deep --strict "$app"
+if [[ "$mode" == release ]]; then
+    ./notarize.sh sign-app "$app"
+else
+    codesign --force --sign "${SIGN_IDENTITY:--}" "$app"
+    codesign --verify --deep --strict "$app"
+fi
 ln -s /Applications "$stage/image/Applications"
 version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
 name="BarZen-$version-$(uname -m).dmg"
 hdiutil create -quiet -volname BarZen -srcfolder "$stage/image" -format UDZO "$stage/$name"
+if [[ "$mode" == release ]]; then
+    ./notarize.sh submit "$stage/$name"
+fi
 hdiutil verify -quiet "$stage/$name"
-mv "$stage/$name" dist/
-if [[ -e dist/BarZen.app ]]; then mv dist/BarZen.app "$stage/old.app"; fi
-mv "$app" dist/
-(cd dist && shasum -a 256 "$name" > "$name.sha256")
+mv "$stage/$name" "$out/"
+if [[ -e "$out/BarZen.app" ]]; then mv "$out/BarZen.app" "$stage/old.app"; fi
+mv "$app" "$out/"
+(cd "$out" && shasum -a 256 "$name" > "$name.sha256")

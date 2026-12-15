@@ -10,7 +10,7 @@ Move selected menu bar apps into a compact panel and open their own menus from t
 [Download BarZen 0.6.1 for Apple silicon](https://github.com/libreyn/bar-zen/releases/download/v0.6.1/BarZen-0.6.1-arm64.dmg) · [SHA-256 checksum](https://github.com/libreyn/bar-zen/releases/download/v0.6.1/BarZen-0.6.1-arm64.dmg.sha256) · [All releases](https://github.com/libreyn/bar-zen/releases)
 
 1. Open the DMG, drag BarZen into Applications, then launch it from Applications. Quit any previous version before replacing it.
-2. This build is ad hoc signed and has no Apple notarization. If macOS blocks it, verify the download and use **System Settings → Privacy & Security → Open Anyway** if you trust the app.
+2. Releases through v0.6.1 are ad hoc signed and have no Apple notarization. If macOS blocks an older release, verify the download and use **System Settings → Privacy & Security → Open Anyway** if you trust the app.
 
 3. Allow BarZen in System Settings → Privacy & Security → Accessibility. This lets it move and click status items. No Screen Recording permission is needed. Replacing an ad hoc build can require removing and adding the app again in Accessibility.
 4. Right-click BarZen and choose **Settings…**, or click the sliders in its popover. The separate settings window always opens on **Layout**. Drag icons between **Menu Bar** and **Hidden**, or right-click an icon to move it. Drop onto a neighbor to reorder. The BarZen button stays in the menu bar and can be used as an ordering reference. Click the status icon to open the hidden grid.
@@ -51,13 +51,25 @@ Run `swift test` for the logic and offscreen UI tests. CI compares snapshots on 
 
 ### Release automation
 
-Use an Apple silicon Mac with Xcode, Python 3.9+, Git and the matching Sparkle key in the login Keychain. Start from a clean feature branch containing the latest `origin/main`. This workflow produces the current ad hoc build without Apple notarization.
+Use an Apple silicon Mac with Xcode, Python 3.9+, Git and the matching Sparkle key in the login Keychain. Start from a clean feature branch containing the latest `origin/main`.
 
 ```sh
 ./release.py patch
 ```
 
-The default command rehearses the release in a temporary copy of tracked files. It bumps the marketing version and build number, updates download links, runs the release tool tests and both Swift test configurations, builds the DMG, signs the update and checks the mounted app, architecture, checksum and feed. Look in the printed folder under `dist/releases/`. This mode leaves the checkout, GitHub and installed app unchanged.
+This local rehearsal uses a temporary copy of tracked files, runs the release tests and both Swift test configurations, and checks the DMG, app metadata, architecture, licenses, checksum and Sparkle signatures. It creates development artifacts under `dist/releases/` without submitting to Apple or publishing. Do not distribute these files.
+
+For Apple distribution, install the Developer ID Application certificate and private key in the signing Mac’s Keychain. Use the same team across releases. Create a [notarytool Keychain profile](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow) once. Enter credentials interactively and keep them out of Git and CI.
+
+```sh
+security find-identity -v -p codesigning
+xcrun notarytool store-credentials zen-suite
+export SIGN_IDENTITY='Developer ID Application: Your Name (ABCDE12345)'
+export NOTARY_PROFILE='zen-suite'
+./release.py patch --notarize
+```
+
+Replace the example identity with the full certificate name. The last command **uploads the DMG to Apple** without publishing to GitHub. It signs Sparkle’s helpers, the framework and the app with hardened runtime and secure timestamps, signs the DMG, waits for acceptance, staples the ticket and checks Gatekeeper. The checksum and Sparkle signatures cover the stapled DMG. If Apple rejects it, inspect the submission with `xcrun notarytool log SUBMISSION_ID --keychain-profile "$NOTARY_PROFILE"`.
 
 For a public release, authenticate GitHub CLI with push and release access, check your Git author and prepare English Markdown notes outside the checkout. Run **one** command with the intended version. Use `patch`, `minor`, `major` or a higher stable `X.Y.Z`.
 
@@ -65,7 +77,7 @@ For a public release, authenticate GitHub CLI with push and release access, chec
 ./release.py patch --publish --notes /path/to/notes.md
 ```
 
-Publication builds a fresh candidate, commits only the version metadata and README, pushes the current branch and waits for its GitHub build. It verifies a draft by downloading all three assets, fast-forwards `main`, publishes the latest stable release and checks the public downloads. It never force-pushes or overwrites an asset. If interrupted after the version commit, keep the same branch and use the printed `./release.py --publish --resume DIR` command. Check any reported tag, draft or branch mismatch before retrying. Keep private keys out of Git.
+Publication always builds and notarizes a fresh candidate, commits only the version metadata and README, pushes the current branch and waits for its GitHub build. It verifies a draft by downloading all three assets, fast-forwards `main`, publishes the latest stable release and checks the public downloads. It never force-pushes or overwrites an asset. If interrupted after the version commit, keep the same branch and use the printed `./release.py --publish --resume DIR` command. Resume rechecks the saved image and mounted app with the configured signing team. Check any reported tag, draft or branch mismatch before retrying. Keep private keys out of Git.
 
 ## Recovery
 

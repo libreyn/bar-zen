@@ -141,7 +141,42 @@ def verify_licenses(src, resources):
     require((resources / "Sparkle-LICENSE.txt").stat().st_size > 0, "Empty Sparkle license")
 
 
-def build(version):
+def verify_payload(dmg, p, *, notarized, src=None):
+    run("hdiutil", "verify", "-quiet", dmg)
+    if notarized:
+        run("./notarize.sh", "verify-image", dmg)
+    with tempfile.TemporaryDirectory() as tmp:
+        mount = Path(tmp) / "mount"
+        mount.mkdir()
+        run("hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-mountpoint", mount, dmg)
+        try:
+            app = mount / f"{APP}.app"
+            if notarized:
+                run("./notarize.sh", "verify-app", app)
+            else:
+                run("codesign", "--verify", "--deep", "--strict", "--all-architectures", app)
+            require(info(app / "Contents") == p, "Wrong app metadata inside DMG")
+            if src:
+                verify_licenses(src, app / "Contents/Resources")
+            archs = run("lipo", "-archs", app / "Contents/MacOS" / APP, capture=True).split()
+            require(set(archs) == ({"arm64", "x86_64"} if UNIVERSAL else {"arm64"}),
+                    f"Wrong architectures {archs}")
+        finally:
+            run("hdiutil", "detach", "-quiet", mount)
+
+
+def package(src, p, *, notarized):
+    mode = "release" if notarized else "dev"
+    run("./build.sh", mode, cwd=src)
+    dist = src / ("dist/release" if notarized else "dist")
+    # Sparkle and SHA-256 must cover the final bytes, including the stapled ticket.
+    run("./sign-release.sh", mode, cwd=src)
+    verify(dist, p)
+    verify_payload(dist / files(p[VERSION])[0], p, notarized=notarized, src=src)
+    return dist
+
+
+def build(version, *, notarized):
     # Copy only tracked files. Rehearsals never change source files or existing DMGs.
     with tempfile.TemporaryDirectory(prefix=f"{APP}-release-") as tmp:
         src = Path(tmp)
@@ -149,26 +184,7 @@ def build(version):
         p = bump(src, version)
         for cfg in ("debug", "release"):
             run("swift", "test", "-c", cfg, "-j", "2", cwd=src)
-        run("./build.sh", *(["dev"] if UNIVERSAL else []), cwd=src)
-        # sign-release.sh checks the Keychain public key and verifies both signatures.
-        run("./sign-release.sh", cwd=src)
-        dist = src / "dist"
-        verify(dist, p)
-        dmg = dist / files(version)[0]
-        run("hdiutil", "verify", "-quiet", dmg)
-        mount = src / "mount"
-        mount.mkdir()
-        run("hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-mountpoint", mount, dmg)
-        try:
-            app = mount / f"{APP}.app"
-            run("codesign", "--verify", "--deep", "--strict", "--all-architectures", app)
-            require(info(app / "Contents") == p, "Wrong app metadata inside DMG")
-            verify_licenses(src, app / "Contents/Resources")
-            archs = run("lipo", "-archs", app / "Contents/MacOS" / APP, capture=True).split()
-            require(set(archs) == ({"arm64", "x86_64"} if UNIVERSAL else {"arm64"}),
-                    f"Wrong architectures {archs}")
-        finally:
-            run("hdiutil", "detach", "-quiet", mount)
+        dist = package(src, p, notarized=notarized)
         dest = ROOT / "dist/releases"
         dest.mkdir(parents=True, exist_ok=True)
         out = Path(tempfile.mkdtemp(dir=dest, prefix=f"v{version}-"))
@@ -273,6 +289,8 @@ def publish(out, state):
     for filename in (*files(version), "notes.md"):
         require(digest(out / filename) == state["hashes"][filename], f"Changed {filename}")
 
+    # Recheck the actual payload on --resume, including candidates from older scripts.
+    verify_payload(out / files(version)[0], p, notarized=True)
     created = out / "draft-created"
     release = release_for(tag)
     if not release and created.exists():
@@ -317,7 +335,9 @@ def publish(out, state):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", nargs="?", help="patch, minor, major or a higher X.Y.Z")
-    parser.add_argument("--publish", action="store_true", help="Push, fast-forward main and publish")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--notarize", action="store_true", help="Submit to Apple without publishing")
+    mode.add_argument("--publish", action="store_true", help="Notarize, push, fast-forward main and publish")
     parser.add_argument("--notes", type=Path, help="English Markdown release notes")
     parser.add_argument("--resume", type=Path, help="Retry an interrupted publication from its output folder")
     args = parser.parse_args()
@@ -330,6 +350,9 @@ def main():
 
     require(args.version and args.publish == bool(args.notes),
             "Supply a version. Publishing requires both --publish and --notes FILE.")
+    notarized = args.publish or args.notarize
+    if notarized:
+        run("./notarize.sh", "check")
     before = clean_head()
     original = info(ROOT)
     version = next_version(original[VERSION], args.version)
@@ -345,9 +368,10 @@ def main():
                 not git("ls-remote", "origin", f"refs/tags/v{version}"), "Release or tag already exists")
     print(f"Building {APP} {version} from {before}", flush=True)
     run(sys.executable, "-B", "Tests/test_release.py")
-    out = build(version)
+    out = build(version, notarized=notarized)
     require(clean_head() == before, "Checkout changed during build")
-    print(f"Verified signed candidate in {out}", flush=True)
+    kind = "notarized release" if notarized else "development rehearsal (not for distribution)"
+    print(f"Verified {kind} in {out}", flush=True)
     if not args.publish:
         return
 
