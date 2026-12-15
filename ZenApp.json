@@ -1,0 +1,16 @@
+{
+  "product": "BarZen",
+  "repository": "libreyn/bar-zen",
+  "bundleID": "io.github.chanjeon-dev.BarZen",
+  "primaryTab": "Layout",
+  "secondaryTab": null,
+  "symbol": "panel",
+  "minimumSystem": "15.0",
+  "capabilities": [
+    "login",
+    "accessibility",
+    "updates",
+    "globalShortcut"
+  ],
+  "shortcut": "⌃⌥⌘H"
+}

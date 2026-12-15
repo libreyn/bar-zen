@@ -1,0 +1,281 @@
+import SwiftUI
+import ZenUI
+
+struct Dashboard: View {
+    @ObservedObject var model: Manager
+    let openSettings: () -> Void
+    @Environment(\.colorScheme) var scheme
+    @State private var frames = [String:CGRect]()
+    @State private var destination: String?
+    var shown: [Tile] { model.tiles.filter { model.hidden[$0.id] != nil } }
+    var fill: Color { .primary.opacity(scheme == .dark ? 0.075 : 0.05) }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text("BarZen").font(.system(size:15,weight:.semibold))
+                if model.busy { ProgressView().controlSize(.small) }
+                Spacer()
+                ZenSettingsButton(action: openSettings)
+            }.padding(.horizontal,8).frame(height:27)
+            if !model.supported {
+                Text("This version of macOS is not supported.").font(.callout)
+            } else if !model.emergencyAvailable {
+                Text("Hiding paused because ⌃⌥⌘H is unavailable.").font(.callout)
+            } else if !model.trusted {
+                VStack(alignment:.leading,spacing:7) {
+                    Text("Allow BarZen in Accessibility to move icons and open menus.")
+                        .fixedSize(horizontal:false,vertical:true)
+                    Button("Open Accessibility Settings…",action:model.permissions)
+                }.frame(maxWidth:.infinity,alignment:.leading).padding(10).background(fill,in:RoundedRectangle(cornerRadius:11))
+            }
+            if let message = model.message {
+                Text(message).font(.callout).fixedSize(horizontal:false,vertical:true).foregroundStyle(.secondary)
+            }
+            if shown.isEmpty {
+                VStack(spacing:10) {
+                    Image(systemName:"menubar.arrow.up.rectangle").font(.system(size:27)).foregroundStyle(.secondary)
+                    Text("No hidden icons").font(.headline)
+                    Button("Choose Icons…", action: openSettings)
+                }.frame(maxWidth:.infinity).padding(.vertical,20).background(fill,in:RoundedRectangle(cornerRadius:13))
+            } else {
+                let cols = model.size == .large ? 3 : 4
+                let rows = (shown.count + cols - 1) / cols
+                ScrollView {
+                    LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:cols),spacing:6) {
+                        ForEach(shown) { tile in
+                            Cell(model:model,tile:tile,frames:frames,destination:$destination)
+                                .background(GeometryReader { geo in
+                                    Color.clear.preference(key:CellBounds.self,
+                                        value:[tile.id:geo.frame(in:.named("grid"))])
+                                })
+                        }
+                    }.padding(6)
+                        .coordinateSpace(name:"grid")
+                        .onPreferenceChange(CellBounds.self) { frames = $0 }
+                }.frame(height:min(288,CGFloat(rows * (model.size.rawValue + 36) + 8)))
+                    .background(fill,in:RoundedRectangle(cornerRadius:13))
+            }
+            if !model.hidden.isEmpty || model.customLayout {
+                Button {
+                    if model.paused { model.resume() } else { model.recover() }
+                } label: {
+                    HStack {
+                        Image(systemName:model.paused ? "eye.slash" : "eye")
+                        Text(model.paused ? "Resume Hiding" : "Show All and Pause")
+                        Spacer()
+                        if !model.paused { Text("⌃⌥⌘H").foregroundStyle(.secondary) }
+                    }.padding(.horizontal,12).frame(height:36).background(fill,in:RoundedRectangle(cornerRadius:10))
+                }.buttonStyle(.plain).disabled(model.paused && !model.canManage)
+            }
+        }.padding(12).frame(width:326).zenPanelStyle()
+    }
+
+}
+
+@MainActor
+struct BarSettings: View {
+    @ObservedObject var model: Manager
+    var initial: ZenSection = .primary
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ZenSettings(tabs: ZenTabs("Layout"), services: model.services, height: 552,
+                    accessibilityHint: "Allow BarZen to move icons and open their menus.",
+                    permissions: model.permissions, initial: initial) { _ in
+            layout
+        } footer: {
+            if !model.hidden.isEmpty || model.customLayout {
+                Button {
+                    if model.paused { model.resume() } else { model.recover() }
+                } label: {
+                    Label(model.paused ? "Resume Hiding" : "Pause Hiding",
+                          systemImage: model.paused ? "play.fill" : "pause.fill")
+                }.disabled(model.paused && (!model.canManage || model.busy))
+                if !model.paused { Text("⌃⌥⌘H").foregroundStyle(.secondary) }
+            }
+            if model.busy { ProgressView().controlSize(.small) }
+        }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                if !model.services.isPreview { model.refresh() }
+            }
+    }
+
+    private var layout: some View {
+        let fill = Color.primary.opacity(scheme == .dark ? 0.075 : 0.05)
+        return VStack(spacing: 12) {
+            if !model.trusted {
+                Button("Enable Accessibility to move icons…", action: model.permissions)
+            } else if !model.supported {
+                Text("This version of macOS is not supported.")
+            } else if !model.emergencyAvailable {
+                Text("Hiding paused because ⌃⌥⌘H is unavailable.")
+            }
+            if let message = model.message {
+                Text(message).font(.callout).foregroundStyle(.secondary)
+            }
+            LayoutEditor(model:model, fill:fill)
+            HStack {
+                Label("Icon size", systemImage: "square.grid.2x2")
+                Spacer()
+                Picker("Icon size", selection: $model.size) {
+                    ForEach(Scale.allCases, id: \.self) { Text($0.label).tag($0) }
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 208)
+            }.padding(.horizontal, 14).frame(height: 46)
+                .background(fill, in: RoundedRectangle(cornerRadius: 12))
+            Spacer(minLength: 0)
+        }.padding(20)
+    }
+}
+
+private struct LayoutEditor: View {
+    @ObservedObject var model: Manager
+    let fill: Color
+    @State private var bounds = [String:CGRect]()
+    @GestureState private var drag: (id:String,point:CGPoint)?
+    private let space = "layoutEditor"
+
+    var body: some View {
+        let hidden = model.tiles.filter { model.hidden[$0.id] != nil }
+        let visible = model.tiles.filter { model.hidden[$0.id] == nil }
+        let rows = max(1,(hidden.count+4)/5) + max(1,(visible.count+4)/5)
+        ScrollView {
+            VStack(spacing:12) {
+                section("Menu Bar",visible,false)
+                section("Hidden",hidden,true)
+            }
+            .overlay(alignment:.topLeading) {
+                if let drag, let tile = model.tiles.first(where: { $0.id == drag.id }) {
+                    icon(tile).padding(7).background(.regularMaterial,in:RoundedRectangle(cornerRadius:12))
+                        .shadow(radius:5,y:2).position(drag.point).allowsHitTesting(false)
+                }
+            }
+            .coordinateSpace(name:space)
+            .onPreferenceChange(CellBounds.self) { bounds = $0 }
+        }.frame(maxHeight: CGFloat(80 + rows * 72))
+        Text("Drag icons to rearrange or hide them.")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    func icon(_ tile:Tile) -> some View {
+        Image(nsImage:tile.icon).resizable().scaledToFit()
+            .padding(tile.system ? 3 : 0).frame(width:40,height:40)
+    }
+
+    func measure(_ id:String) -> some View {
+        GeometryReader { geo in
+            Color.clear.preference(key:CellBounds.self,value:[id:geo.frame(in:.named(space))])
+        }
+    }
+
+    func zone(_ hidden:Bool) -> String { hidden ? ":hidden" : ":visible" }
+    func destination(_ point:CGPoint) -> String? {
+        model.tiles.first { bounds[$0.id]?.contains(point) == true }?.id
+    }
+
+    func section(_ title:String,_ tiles:[Tile],_ hidden:Bool) -> some View {
+        let over = drag.map { bounds[zone(hidden)]?.contains($0.point) == true &&
+            !(hidden && $0.id == model.handleKey) } ?? false
+        return VStack(alignment:.leading,spacing:5) {
+            HStack {
+                Text(title).font(.headline)
+                Text(String(tiles.count)).foregroundStyle(.secondary).font(.caption)
+                Spacer()
+            }.padding(.horizontal,6)
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:5),spacing:4) {
+                ForEach(tiles) { tile in
+                    VStack(spacing:3) {
+                        icon(tile)
+                        Text(tile.name).font(.system(size:11)).lineLimit(1)
+                    }
+                    .frame(maxWidth:.infinity).frame(height:68)
+                    .opacity(drag?.id == tile.id ? 0.25 : tile.running ? 1 : 0.45)
+                    .background(measure(tile.id))
+                    .background(over && drag.map({destination($0.point) == tile.id}) == true
+                                ? Color.accentColor.opacity(0.24) : .clear,in:RoundedRectangle(cornerRadius:9))
+                    .contentShape(Rectangle())
+                    .help(tile.name + (tile.running ? "" : " · Currently unavailable"))
+                    .gesture(DragGesture(minimumDistance:4,coordinateSpace:.named(space))
+                        .updating($drag) { value,state,_ in state = (tile.id,value.location) }
+                        .onEnded { value in
+                            for hide in [false,true] where bounds[zone(hide)]?.contains(value.location) == true {
+                                model.placeTile(tile,hidden:hide,onto:destination(value.location))
+                            }
+                        })
+                    .contextMenu {
+                        if tile.id != model.handleKey {
+                            Button(hidden ? "Restore to Menu Bar" : "Hide") {
+                                model.placeTile(tile,hidden:!hidden,onto:nil)
+                            }
+                        }
+                    }
+                    .accessibilityAction(named:Text(hidden ? "Restore to Menu Bar" : "Hide")) {
+                        model.placeTile(tile,hidden:!hidden,onto:nil)
+                    }
+                }
+            }
+            .frame(minHeight:68)
+            .overlay {
+                if tiles.isEmpty { Text("Drop icons here").foregroundStyle(.secondary).font(.callout) }
+            }
+            .padding(6)
+            .background(fill,in:RoundedRectangle(cornerRadius:12))
+            .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(over ? Color.accentColor : .clear,lineWidth:1.5))
+        }.background(measure(zone(hidden)))
+            .disabled(model.busy || model.activeMenu || !model.canManage)
+    }
+}
+
+private struct CellBounds: PreferenceKey {
+    static var defaultValue: [String:CGRect] = [:]
+    static func reduce(value: inout [String:CGRect], nextValue: () -> [String:CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, newer in newer })
+    }
+}
+
+private struct Cell: View {
+    @ObservedObject var model: Manager
+    let tile: Tile
+    let frames: [String:CGRect]
+    @Binding var destination: String?
+    @State private var hover = false
+    @GestureState private var offset = CGSize.zero
+    var body: some View {
+        let side = CGFloat(model.size.rawValue)
+        VStack(spacing:3) {
+            Image(nsImage:tile.icon).resizable().interpolation(.high).scaledToFit().padding(tile.system ? 4 : 0).frame(width:side,height:side)
+            Text(tile.name).font(.system(size:11,weight:.medium)).lineLimit(1).truncationMode(.tail)
+        }.frame(maxWidth:.infinity).frame(height:side+30)
+            .background(Color.primary.opacity(hover ? 0.12 : 0),in:RoundedRectangle(cornerRadius:10))
+            .contentShape(Rectangle())
+            .opacity(tile.running ? 1 : 0.42)
+            .overlay(RoundedRectangle(cornerRadius:10)
+                .strokeBorder(Color.accentColor.opacity(destination == tile.id ? 0.9 : 0),lineWidth:2))
+            .offset(offset)
+            .zIndex(offset == .zero ? 0 : 1)
+            .help(tile.running ? tile.name+" · Drag to reorder" : tile.name+" · Not running")
+            .onHover { hover = $0 }
+            .gesture(DragGesture(minimumDistance:5,coordinateSpace:.named("grid"))
+                .updating($offset) { drag, state, _ in state = drag.translation }
+                .onChanged { drag in
+                    destination = frames.first { $0.value.contains(drag.location) }?.key
+                }
+                .onEnded { drag in
+                    destination = nil
+                    if let id = frames.first(where: { $0.value.contains(drag.location) })?.key, tile.id != id {
+                        model.reorder(tile.id,id)
+                    }
+                })
+            .onTapGesture { if let id = tile.keys.first { model.open(id) } }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { if let id = tile.keys.first { model.open(id) } }
+            .contextMenu {
+                ForEach(Array(tile.keys.enumerated()),id:\.element) { pair in
+                    Button("Open Menu"+(tile.keys.count > 1 ? " \(pair.offset+1)" : "")) { model.open(pair.element) }
+                    Button("Secondary Menu"+(tile.keys.count > 1 ? " \(pair.offset+1)" : "")) { model.open(pair.element,right:true) }
+                }
+                Divider()
+                Button("Restore to Menu Bar") { model.toggle(tile) }
+            }
+    }
+}

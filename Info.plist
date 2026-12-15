@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>NSHumanReadableCopyright</key><string>Copyright (c) 2026 Chan Mok Jeon · GPL-3.0-only</string>
+<key>CFBundleName</key><string>BarZen</string>
+<key>CFBundleIdentifier</key><string>io.github.chanjeon-dev.BarZen</string>
+<key>CFBundleExecutable</key><string>BarZen</string>
+<key>CFBundleIconFile</key><string>AppIcon.icns</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.6.1</string>
+<key>CFBundleVersion</key><string>16</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleLocalizations</key><array><string>en</string></array>
+<key>SUFeedURL</key><string>https://github.com/libreyn/bar-zen/releases/latest/download/appcast.xml</string>
+<key>SUPublicEDKey</key><string>2rThnlCWtK4Ent0x4RZE/Ublykv4HfQumresUfw6jkU=</string>
+<key>SUEnableAutomaticChecks</key><true/>
+<key>SUAutomaticallyUpdate</key><true/>
+<key>SUScheduledCheckInterval</key><integer>86400</integer>
+<key>SUVerifyUpdateBeforeExtraction</key><true/>
+<key>SURequireSignedFeed</key><true/>
+<key>SURequireFeedBundleIdentifier</key><true/>
+<key>SUEnableSystemProfiling</key><false/>
+<key>LSUIElement</key><true/>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+</dict></plist>

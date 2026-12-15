@@ -1,0 +1,120 @@
+# BarZen end-to-end tests
+
+Run these checks on a logged-in Mac with the requested build running. Follow the case index in order. An agent can use the application's accessibility tree and keyboard or pointer controls for the UI steps. Run shell commands from this repository's root.
+
+## 1. Choose a scope
+
+- **Smoke** covers the everyday path. Run all rows marked Smoke.
+- **Full** includes Smoke and every additional row, including conditional cases. Report missing prerequisites per case.
+- **One ID** runs that case with its setup, prerequisites and cleanup.
+
+Use the installed copy by default. A request to test does not authorize replacing the app, changing macOS permissions or publishing a release. Record the running build separately from the test checkout. If a requested build is unavailable, mark the affected cases BLOCKED.
+
+## 2. Prepare the run
+
+Run this read-only preflight. Stop the installed-app checks if the process or bundle does not match the intended build.
+
+```sh
+(
+  set -eu
+  sw_vers -productVersion
+  uname -m
+  git rev-parse HEAD
+  pid=$(pgrep -x BarZen || true)
+  case "$pid" in
+    ""|*[!0-9]*) echo "Expected exactly one BarZen process" >&2; exit 2 ;;
+  esac
+  exe=$(ps -p "$pid" -o comm=)
+  app="${exe%/Contents/MacOS/BarZen}"
+  test "$app" != "$exe"
+  echo "$app"
+  plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist"
+  plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist"
+  plutil -extract CFBundleVersion raw "$app/Contents/Info.plist"
+)
+```
+
+Record the original frontmost app and relevant settings. Use a private run folder outside the checkout for the report. Never put personal data in logs or screenshots.
+
+Run one interactive test at a time. Wait until the desktop is idle. Stop sending input on unexpected focus changes, user activity or a system prompt. Release only the modifiers held by the test. Clean up before retrying.
+
+Run `swift test` for the unit suite and `swift test -c release` for the optimized suite. Report them separately from the installed-app checks. A green build or a successful helper launch alone cannot pass a case.
+
+BarZen currently enables hiding on macOS 15 and 26. Check **System → Accessibility**, a visible menu bar, the absence of a shortcut conflict and no second menu bar manager. Record the initial pause state, icon size, relative order and visible/hidden counts per display. Use anonymous item IDs or counts as evidence. Do not list the user's apps. If hiding was intentionally paused, keep it paused unless testing a change is authorized.
+
+### Shared menu and settings checks
+
+Left-click the status icon and confirm the hidden icon grid opens. Press Escape without selecting anything and verify the original window keeps focus. Reopen the panel and press ⌘, to open **Layout**. Check **System** last and confirm the version. Close the window, then right-click or Control-click the icon. Verify **Settings…** and **Quit BarZen** are present. Choose **Settings…** and confirm the first tab resets. Do not quit a user's app or change permissions, login items or update preferences during the check.
+
+## 3. Case index
+
+| ID | Scope | Observable behavior | Related tests |
+|---|---|---|---|
+| BZ-001 | Smoke | Hide an icon, open its own menu, then restore it | [Layout plan](CoreTests/PlanTests.swift) |
+| BZ-002 | Full | New icons arrive without exposing the hidden group | [Arrivals](CoreTests/ArrivalTests.swift) |
+| BZ-003 | Smoke | The popover, Layout and System agree on state | [Layout](CoreTests/LayoutTests.swift) |
+| BZ-004 | Full | A manual pause persists until Resume Hiding | [Recovery](CoreTests/DisplayChangeTests.swift) |
+| BZ-005 | Full | Reorder two disposable items and restore each independently | [Layout](CoreTests/LayoutTests.swift) |
+| BZ-006 | Full | A returning app regains its hidden state | [Recovery](CoreTests/RecoveryTests.swift) |
+| BZ-007 | Full | Supported system modules are discovered independently | [System extras](CoreTests/SystemExtraTests.swift) |
+| BZ-008 | Full | A changed display layout settles without repeated unfolding | [Display changes](CoreTests/DisplayChangeTests.swift) |
+
+## 4. Run the cases
+
+Start `./Tests/Live/status-item.sh --fixture` in a separate terminal session. Keep it running. It provides **BarZenStatusProbe**, a checkmark with a harmless menu. For BZ-005, also run `./Tests/Live/status-item.sh --neighbor` in another session for **BarZenNeighbor**, a diamond. These fixtures expire after ten minutes. The no-argument command runs a separate, short-lived arrival check.
+
+Allow five seconds for each placement unless specified. Before each case confirm the current state in **Layout** and on the actual menu bar. A tile in **Hidden** alone does not prove its icon disappeared. Use only the fixtures for moving or opening items. If a fixture is already saved in a personal layout, use a clean test account instead of changing an unknown preference.
+
+### BZ-001 · Hide, open and restore a menu
+
+1. Right-click BarZen, choose **Settings…** and confirm **Layout** opens. Right-click **BarZenStatusProbe** under **Menu Bar** and choose **Hide**. Its checkmark must disappear from the bar and appear in **Hidden**.
+2. Close settings and click BarZen. Select the probe tile. Verify **BarZen test menu** and **Quit Probe** appear. Keep the menu open for two seconds. Other hidden icons must stay hidden. Only the selected icon may be briefly visible.
+3. Press Escape. Verify the menu closes and the checkmark folds away within five seconds. Reopen the panel, right-click the tile and choose **Restore to Menu Bar**. Verify the checkmark returns and the hidden count returns to baseline.
+
+### BZ-002 · Observe three arrivals
+
+With hiding active, keep at least one item folded. If needed, hide only the checkmark as in BZ-001. Keep the probe alive throughout the observation. Close the panel and settings. Run `./Tests/Live/status-item.sh` once, allowing 90 seconds including compilation. Leave the menu bar alone during the roughly 20-second observation.
+
+The [probe](Live/StatusItem.swift) adds and removes a distinct temporary item three times. It checks the bar every 50 ms. Require exit 0, `Passed`, three cycles, an unchanged baseline and no leftover arrival icon. Record cycles, sample count, hidden and visible counts. Any observed exposure of a hidden item, disappearance of a visible item or failed arrival is a failure in a valid run. If an unrelated app exited or the display changed, record the interruption and repeat from a fresh baseline. Exit 2 indicates missing setup. Restore any icon hidden for this case.
+
+### BZ-003 · Popover and settings
+
+With the checkmark hidden, open the panel and use its **Settings** button. Verify **Layout** opens. Compare **Small** and **Large** using the same tile in the reopened panel. Verify the icon size changes without moving the item out of **Hidden**. Open **System** and verify the version and Accessibility status. Do not toggle login or update settings. Close and reopen settings to confirm **Layout** is selected. Restore the original size and checkmark visibility. Confirm Escape dismisses the panel.
+
+### BZ-004 · Pause and resume
+
+Use a private desktop where exposing the full bar is safe. Hide the checkmark. Press Control-Option-Command-H. The icons must expand and the panel must offer **Resume Hiding**. Wait ten seconds, then open and close the panel. The explicit pause must persist. Click **Resume Hiding** once. Verify the checkmark folds, the previous visible group remains available and hiding stays active for ten seconds. Restore the checkmark.
+
+### BZ-005 · Order and individual selection
+
+Use a disposable profile for drag tests because dragging can persist a custom order. Hide the checkmark and diamond. Drag one hidden tile onto its neighbor. Close and reopen the panel. The new relative order must persist. Open each tile and verify it shows its own menu, **BarZen test menu** or **BarZen neighbor menu**. Dismiss with Escape. Restore just the diamond. The checkmark must remain hidden. Return both fixtures to their starting positions and close the neighbor.
+
+### BZ-006 · A hidden app quits and returns
+
+Hide the checkmark. Open its menu through BarZen and select **Quit Probe**. Verify its shell exits and its saved tile becomes unavailable without exposing other items. Relaunch `./Tests/Live/status-item.sh --fixture`. Within ten seconds the returning checkmark must be hidden again, with a single usable tile. Open the menu once to verify the new process owns it. Restore the probe.
+
+### BZ-007 · Discover system items
+
+On a Mac with two distinguishable Control Center items already in the bar, compare the items with **Layout**. For example, Battery and Wi-Fi should have separate tiles. The clock and Control Center button must not be offered for hiding. Do not enable new macOS modules or change connectivity. In a disposable layout only, hide one supported module, confirm the other stays visible, then restore it. Record discovery and independent placement separately. If either cannot be checked, report the missing coverage.
+
+### BZ-008 · Display change
+
+Use an authorized test setup where a display transition is available. Never disconnect a user's display or put an active Mac to sleep for this test. Hide the checkmark. Record the original state, observe a switch between two display layouts and allow up to 15 seconds after the geometry settles. Verify the checkmark folds again, unrelated icons keep their state and hiding stays stable for ten seconds. Repeat after returning to the original layout. Record each direction. If no transition is available, mark this case BLOCKED.
+
+## 5. Clean up
+
+Dismiss open menus with Escape. Restore only the changes made by this run, including hidden fixtures, any system item, icon size, ordering and the original pause state. Restore each probe to the bar **before** choosing **Quit Probe**. Confirm its terminal exits and no fixture tile or app remains. Compare the real bar and settings against the initial counts and relative order.
+
+If an icon is inaccessible, use Control-Option-Command-H on a private screen to expand the bar. Reopen BarZen from Finder if its button cannot be reached. Use **Resume Hiding** only if hiding was active before the test. Stop further moves and report any unresolved difference. Never reset preferences to recover a test.
+
+## 6. Record the result
+
+Use **PASS** for a verified outcome, **FAIL** for a mismatch after valid setup, **BLOCKED** for a missing prerequisite or interrupted observation and **NOT RUN** for a selected case that was skipped. Give a reason for each incomplete case. Continue independent cases when safe. Keep the first failure and every retry, even if a retry passes. Only report an overall pass after every selected case passes and cleanup succeeds.
+
+Save an English report as `<run-folder>/BarZen/report.md`. Include the date, scope, macOS version, CPU, running app path, version, build, test commit and both unit results. Record one row per selected case. For a fix, include the failing build, the retested build and the observed difference.
+
+| ID | Result | Valid / attempted | Expected | Observed and evidence | Cleanup |
+|---|---|---|---|---|---|
+| … | … | … | … | … | … |
+
+When adding a feature or fixing a bug, keep the relevant unit tests and add or update the user flow here. Preserve existing IDs. Include test data, exact steps, observable outcomes, timeouts, invalid attempts, cleanup and a link to related tests. Write repository content in English, including comments, sample data and screenshots.
