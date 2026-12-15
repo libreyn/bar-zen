@@ -45,9 +45,9 @@ Forks must replace the feed URL, download base, bundle ID and public key before 
 
 Left-click opens the hidden icon grid. Right-click or Control-click opens the menu. Press ⌘, from the panel or choose **Settings…**. Each settings session starts on **Layout** and ends with **System**. Press Escape to dismiss the panel without selecting anything.
 
-The app pins [ZenKit](https://github.com/libreyn/zen-kit) in Swift Package Manager. Follow the [design conventions](https://github.com/libreyn/zen-kit/blob/0.1.0/DESIGN.md) for shared controls and icon exports. Product behavior stays in this repository. See [ZenApp.json](ZenApp.json) and [the light and dark settings snapshots](Tests/References).
+The app pins [ZenKit](https://github.com/libreyn/zen-kit) in Swift Package Manager. Follow the [design conventions](https://github.com/libreyn/zen-kit/blob/0.2.0/DESIGN.md) for shared controls and icon exports. Product behavior stays in this repository. See [ZenApp.json](ZenApp.json) and [the light and dark settings snapshots](Tests/References).
 
-Run `swift test` for the logic and offscreen UI tests. CI compares snapshots on macOS 15. Run `python3 -B .build/checkouts/zen-kit/Tools/verify_app.py` after resolving dependencies to check metadata, the icon master and tracked text. [Device E2E](Tests/E2E.md) is separate.
+Run `swift test` for the logic and offscreen UI tests. CI runs on macOS 15, 26 and 27. Each host renders synthetic views and compares its reviewed [reference set](https://github.com/libreyn/zen-kit/blob/0.2.0/DESIGN.md#compatibility) when present. Run `python3 -B .build/checkouts/zen-kit/Tools/verify_app.py` after resolving dependencies to check metadata, the icon master and tracked text. [Device E2E](Tests/E2E.md) is separate.
 
 ### Release automation
 

@@ -4,8 +4,21 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, major: 15 }
+          - { runner: macos-26, major: 26 }
+          - { runner: xcode-27, major: 27 }
+    runs-on: ${{ matrix.runner }}
     steps:
+      - name: Verify host OS and report toolchain
+        run: |
+          sw_vers
+          swift --version
+          test "$(sw_vers -productVersion | cut -d. -f1)" = "${{ matrix.major }}"
+          echo "ZEN_SNAPSHOT_OUTPUT=$RUNNER_TEMP/ZenSnapshots" >> "$GITHUB_ENV"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -21,9 +34,18 @@ jobs:
       - name: Test release automation without publishing
         run: python3 -B Tests/test_release.py
       - run: swift test
+      - run: swift test -c release
       - run: ./build.sh
       - uses: actions/upload-artifact@v6
         with:
-          name: BarZen-dev
+          name: BarZen-dev-${{ matrix.runner }}
           path: dist/*.dmg*
           if-no-files-found: error
+      - name: Save synthetic UI renders for review
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: settings-${{ matrix.runner }}
+          path: ${{ runner.temp }}/ZenSnapshots/
+          if-no-files-found: error
+          retention-days: 7

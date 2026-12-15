@@ -81,7 +81,7 @@ struct BarSettings: View {
 
     var body: some View {
         ZenSettings(tabs: ZenTabs("Layout"), services: model.services, height: 552,
-                    accessibilityHint: "Allow BarZen to move icons and open their menus.",
+                    accessibilityHint: model.supported ? "Allow BarZen to move icons and open their menus." : nil,
                     permissions: model.permissions, initial: initial) { _ in
             layout
         } footer: {
@@ -104,10 +104,10 @@ struct BarSettings: View {
     private var layout: some View {
         let fill = Color.primary.opacity(scheme == .dark ? 0.075 : 0.05)
         return VStack(spacing: 12) {
-            if !model.trusted {
-                Button("Enable Accessibility to move icons…", action: model.permissions)
-            } else if !model.supported {
+            if !model.supported {
                 Text("This version of macOS is not supported.")
+            } else if !model.trusted {
+                Button("Enable Accessibility to move icons…", action: model.permissions)
             } else if !model.emergencyAvailable {
                 Text("Hiding paused because ⌃⌥⌘H is unavailable.")
             }

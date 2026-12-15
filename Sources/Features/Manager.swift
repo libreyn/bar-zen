@@ -1,3 +1,4 @@
+import ZenCompatibility
 import AppKit
 import ZenSystem
 import Policy
@@ -62,12 +63,15 @@ final class Manager: ObservableObject {
     var emergencyAvailable = true
     var buttonID: UInt32 { UInt32(clamping: button.button?.window?.windowNumber ?? 0) }
     var dividerID: UInt32 { UInt32(clamping: divider.button?.window?.windowNumber ?? 0) }
-    var supported: Bool {
-        [15,26].contains(ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
+    private let os: ZenOSVersion
+    var menuAccess: ZenCapability {
+        ZenCapability.evaluate(on: os, supportedMajors: [15, 26], requiresAccessibility: true, trusted: trusted)
     }
-    var canManage: Bool { trusted && supported && emergencyAvailable }
+    var supported: Bool { menuAccess != .unsupportedSystem }
+    var canManage: Bool { menuAccess == .available && emergencyAvailable }
 
-    init(preview: ZenServices? = nil) {
+    init(preview: ZenServices? = nil, os: ZenOSVersion = .current) {
+        self.os = os
         let services = preview ?? ZenServices()
         self.services = services
         trusted = services.trusted
@@ -127,7 +131,7 @@ final class Manager: ObservableObject {
                         icon:icon ?? NSWorkspace.shared.icon(for:.applicationBundle),
                         keys:group.map(\.id))
         }
-        trusted = AXIsProcessTrusted()
+        trusted = ZenPermissions.live.isTrusted
     }
 
     func reorder(_ source: String, _ target: String) {
@@ -223,8 +227,9 @@ final class Manager: ObservableObject {
     }
 
     func permissions() {
+        guard supported else { return }
         closePanel()
-        ZenAccessibility.openSettings()
+        if !services.isPreview { ZenAccessibility.openSettings() }
     }
 
     private func resetDivider() {
@@ -265,7 +270,7 @@ final class Manager: ObservableObject {
         expand()
         message = reason
         button.button?.toolTip = reason ?? "BarZen · Pause Hiding"
-        guard !origins.isEmpty, AXIsProcessTrusted(), supported else { finished?(); return }
+        guard !origins.isEmpty, ZenPermissions.live.isTrusted, supported else { finished?(); return }
         busy = true
         let token = generation
         Task {
@@ -303,7 +308,7 @@ final class Manager: ObservableObject {
 
     func tick() {
         guard !busy, !activeMenu else { return }
-        let access = AXIsProcessTrusted()
+        let access = ZenPermissions.live.isTrusted
         if trusted != access {
             trusted = access
             refresh()
@@ -562,7 +567,7 @@ final class Manager: ObservableObject {
                 let moved = await drag(item,beside:destination,left:true)
                 if !moved && generation == token {
                     // A held mouse or an unresponsive owner should not reveal other icons.
-                    if !AXIsProcessTrusted() { recover("Check Accessibility access for BarZen."); return }
+                    if !ZenPermissions.live.isTrusted { recover("Check Accessibility access for BarZen."); return }
                     try? await Task.sleep(for:.milliseconds(300))
                 }
             }

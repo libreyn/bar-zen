@@ -1,3 +1,4 @@
+import ZenCompatibility
 import AppKit
 import Policy
 
@@ -60,7 +61,7 @@ struct Item {
 // Route the down event away from unrelated visible controls.
 func drag(_ source: Item, beside target: Item, left: Bool, dividerID: CGWindowID? = nil) async -> Bool {
     let ownDivider = source.id == dividerID && source.pid == getpid() && !left && target.key != nil
-    guard source.key != nil || ownDivider, source.id != target.id, AXIsProcessTrusted(),
+    guard source.key != nil || ownDivider, source.id != target.id, ZenPermissions.live.isTrusted,
           !CGEventSource.buttonState(.combinedSessionState, button: .left) else { return false }
     let end = CGPoint(x: left ? target.frame.minX : target.frame.maxX, y: target.point.y)
     let es = CGEventSource(stateID: .privateState)
@@ -96,7 +97,7 @@ extension Item {
     }
 
     func press(right: Bool) -> Bool {
-        guard visible, AXIsProcessTrusted(), !CGEventSource.buttonState(.combinedSessionState, button: .left),
+        guard visible, ZenPermissions.live.isTrusted, !CGEventSource.buttonState(.combinedSessionState, button: .left),
               let fresh = Item.bar().first(where: { $0.id == id && $0.pid == pid && $0.visible }),
               fresh.frame == frame else { return false }
         let button: CGMouseButton = right ? .right : .left
@@ -125,22 +126,15 @@ extension Item {
             let result = AXUIElementPerformAction(element,kAXPressAction as CFString)
             return result == .success || result == .cannotComplete
         }
-        func get(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
-            var value: CFTypeRef?
-            AXUIElementCopyAttributeValue(element,attribute as CFString,&value)
-            return value
-        }
         let root = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(root,0.15)
-        guard let extra = get(root,kAXExtrasMenuBarAttribute),
-              CFGetTypeID(extra) == AXUIElementGetTypeID() else { return false }
-        let bar = extra as! AXUIElement
-        AXUIElementSetMessagingTimeout(bar,0.15)
-        guard let children = get(bar,kAXChildrenAttribute) as? [AXUIElement] else { return false }
+        ZenAX.setTimeout(0.15, on: root)
+        guard let bar = ZenAX.element(root, kAXExtrasMenuBarAttribute) else { return false }
+        ZenAX.setTimeout(0.15, on: bar)
+        guard let children = ZenAX.attribute(bar, kAXChildrenAttribute) as? [AXUIElement] else { return false }
         for element in children {
-            AXUIElementSetMessagingTimeout(element,0.06)
+            ZenAX.setTimeout(0.06, on: element)
             var origin = CGPoint.zero
-            guard let position = get(element,kAXPositionAttribute),
+            guard let position = ZenAX.attribute(element, kAXPositionAttribute),
                   CFGetTypeID(position) == AXValueGetTypeID(),
                   AXValueGetValue(position as! AXValue,.cgPoint,&origin),
                   abs(origin.x - frame.minX) <= 2, abs(origin.y - frame.minY) <= 2 else { continue }

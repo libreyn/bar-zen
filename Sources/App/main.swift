@@ -1,3 +1,4 @@
+import ZenCompatibility
 import ZenUI
 import ZenSystem
 import AppKit
@@ -67,7 +68,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
         if model.paused && !model.busy { return .terminateNow }
-        guard !model.origins.isEmpty, AXIsProcessTrusted(), model.supported else { return .terminateNow }
+        guard !model.origins.isEmpty, ZenPermissions.live.isTrusted, model.supported else { return .terminateNow }
         let wasPaused = model.paused
         model.recover {
             UserDefaults.standard.set(wasPaused,forKey:"paused")

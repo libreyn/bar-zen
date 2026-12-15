@@ -5,7 +5,7 @@ let package = Package(
     name: "BarZen",
     platforms: [.macOS(.v14)],
     dependencies: [
-        .package(url: "https://github.com/libreyn/zen-kit.git", exact: "0.1.0")
+        .package(url: "https://github.com/libreyn/zen-kit.git", exact: "0.2.0")
     ],
     targets: [
         .target(name: "Policy", path: "Sources/Core"),
@@ -13,6 +13,7 @@ let package = Package(
             name: "BarZen",
             dependencies: [
                 "Policy",
+                .product(name: "ZenCompatibility", package: "zen-kit"),
                 .product(name: "ZenSystem", package: "zen-kit"),
                 .product(name: "ZenUI", package: "zen-kit")
             ],
@@ -22,6 +23,7 @@ let package = Package(
         .testTarget(name: "PolicyTests", dependencies: ["Policy"], path: "Tests/CoreTests"),
         .testTarget(name: "SettingsTests", dependencies: [
             "BarZen",
+            .product(name: "ZenCompatibility", package: "zen-kit"),
             .product(name: "ZenSnapshots", package: "zen-kit"),
             .product(name: "ZenSystem", package: "zen-kit"),
             .product(name: "ZenUI", package: "zen-kit")

@@ -1,3 +1,4 @@
+import ZenCompatibility
 import SwiftUI
 import XCTest
 import ZenSnapshots
@@ -6,6 +7,28 @@ import ZenUI
 @testable import BarZen
 
 final class SettingsTests: XCTestCase {
+    @MainActor func testMenuPolicyPreservesRecoveryAndRejectsUnknownSystems() {
+        for major in [14, 15, 26, 27, 28] {
+            let services = ZenServices(previewLogin: .off, trusted: false, updates: .unavailable)
+            let model = Manager(preview: services, os: ZenOSVersion(major, 1))
+            let allowed = [15, 26].contains(major)
+            XCTAssertEqual(model.supported, allowed)
+            XCTAssertEqual(model.menuAccess, allowed ? .needsAccessibility : .unsupportedSystem)
+            XCTAssertFalse(model.canManage)
+            if !allowed {
+                model.closePanel = { XCTFail("Unsupported systems must not prompt for access") }
+                model.permissions()
+            }
+            model.trusted = true
+            XCTAssertEqual(model.canManage, allowed)
+            model.emergencyAvailable = false
+            XCTAssertFalse(model.canManage)
+            model.emergencyAvailable = true
+            model.trusted = false
+            XCTAssertFalse(model.canManage)
+        }
+    }
+
     @MainActor
     func testSettingsInBothAppearances() throws {
         _ = NSApplication.shared
