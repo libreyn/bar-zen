@@ -4,7 +4,7 @@ import XCTest
 import ZenSnapshots
 import ZenSystem
 import ZenUI
-@testable import BarZen
+@testable import BarModule
 
 final class SettingsTests: XCTestCase {
     @MainActor func testMenuPolicyPreservesRecoveryAndRejectsUnknownSystems() {

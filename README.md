@@ -97,3 +97,12 @@ For the corresponding source, open the [release for your version](https://github
 ---
 
 Part of [Zen Suite](https://github.com/thezensuite).
+
+## Standalone app and library
+
+The BarZen executable and an embedding host use the same BarModule library product.
+Import BarModule and ZenModule, then register BarModule() with ZenModuleHost.
+Registration is inert. Start shared services once in the host, enable the module explicitly,
+and await disable or shutdown before discarding it. Embedded settings use an isolated domain.
+The standalone launcher retains the existing app identity, updater and settings.
+Use the full ZenKit revision in Package.swift across all feature dependencies until the module API is tagged.
