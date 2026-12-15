@@ -1,6 +1,6 @@
 {
   "product": "BarZen",
-  "repository": "libreyn/bar-zen",
+  "repository": "thezensuite/bar-zen",
   "bundleID": "io.github.chanjeon-dev.BarZen",
   "primaryTab": "Layout",
   "secondaryTab": null,

@@ -11,7 +11,7 @@
 <key>CFBundleVersion</key><string>16</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>en</string></array>
-<key>SUFeedURL</key><string>https://github.com/libreyn/bar-zen/releases/latest/download/appcast.xml</string>
+<key>SUFeedURL</key><string>https://github.com/thezensuite/bar-zen/releases/latest/download/appcast.xml</string>
 <key>SUPublicEDKey</key><string>2rThnlCWtK4Ent0x4RZE/Ublykv4HfQumresUfw6jkU=</string>
 <key>SUEnableAutomaticChecks</key><true/>
 <key>SUAutomaticallyUpdate</key><true/>

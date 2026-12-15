@@ -5,7 +5,7 @@ let package = Package(
     name: "BarZen",
     platforms: [.macOS(.v14)],
     dependencies: [
-        .package(url: "https://github.com/libreyn/zen-kit.git", exact: "0.2.0")
+        .package(url: "https://github.com/thezensuite/zen-kit.git", exact: "0.2.0")
     ],
     targets: [
         .target(name: "Policy", path: "Sources/Core"),
