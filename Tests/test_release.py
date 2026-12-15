@@ -36,8 +36,20 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(spec["bundleID"], self.original["CFBundleIdentifier"])
         self.assertEqual(self.original["SUFeedURL"], r.BASE + "/releases/latest/download/appcast.xml")
         self.assertIn(r.BASE + "/releases/download/v$version", (r.ROOT / "sign-release.sh").read_text())
-        self.assertEqual(self.original["CFBundleIdentifier"], "io.github.chanjeon-dev.BarZen")
+        self.assertEqual(self.original["CFBundleIdentifier"], "com.thezensuite.BarZen")
         self.assertEqual(self.original["SUPublicEDKey"], "2rThnlCWtK4Ent0x4RZE/Ublykv4HfQumresUfw6jkU=")
+        migration = (r.ROOT / "Sources/App/BundleMigration.swift").read_text()
+        self.assertIn(f'static let previous = "{spec["sparkleSigningAccount"]}"', migration)
+        self.assertIn(f'static let current = "{spec["bundleID"]}"', migration)
+        script = (r.ROOT / "sign-release.sh").read_text()
+        self.assertIn("plutil -extract sparkleSigningAccount raw ZenApp.json", script)
+        self.assertIn("<sparkle:bundleIdentifier>$bundle</sparkle:bundleIdentifier>", script)
+
+    def test_publication_checks_previous_bundle(self):
+        with patch.object(r, "git", return_value=plistlib.dumps(self.original).decode()):
+            r.check_previous_identity("v0.1.0", self.original)
+            with self.assertRaisesRegex(ValueError, "Bundle ID changed"):
+                r.check_previous_identity("v0.1.0", dict(self.original, CFBundleIdentifier="other.id"))
 
     def test_stable_versions_only(self):
         for request, expected in [("patch", "1.9.10"), ("minor", "1.10.0"),
@@ -183,6 +195,8 @@ class ReleaseTests(unittest.TestCase):
                 self.fail(f"Unexpected gh command {action}")
 
         def fake_git(*args):
+            if args[0] == "show":
+                return plistlib.dumps(self.original).decode()
             return "" if args[-1].startswith("refs/tags/") and draft["draft"] else "abc"
 
         def fake_run(*args):
@@ -258,7 +272,7 @@ class ReleaseTests(unittest.TestCase):
         previous = dict(tag_name=state["previous"])
         with patch.object(r, "ROOT", self.root), patch.object(r, "clean_head", return_value="abc"), \
                 patch.object(r, "check_remote", return_value="feature"), patch.object(r, "run"), \
-                patch.object(r, "git", side_effect=["", "abc", "abc"]), patch.object(r.time, "sleep"), \
+                patch.object(r, "git", side_effect=[plistlib.dumps(self.original).decode(), "", "abc", "abc"]), patch.object(r.time, "sleep"), \
                 patch.object(r, "release_for", side_effect=[None, None, draft, draft, ready]), \
                 patch.object(r, "api", side_effect=[previous, previous, previous, current]), \
                 patch.object(r, "gh") as gh, patch.object(r, "wait_for_build"), \

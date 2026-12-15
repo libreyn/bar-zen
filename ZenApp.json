@@ -1,7 +1,8 @@
 {
   "product": "BarZen",
   "repository": "thezensuite/bar-zen",
-  "bundleID": "io.github.chanjeon-dev.BarZen",
+  "bundleID": "com.thezensuite.BarZen",
+  "sparkleSigningAccount": "io.github.chanjeon-dev.BarZen",
   "primaryTab": "Layout",
   "secondaryTab": null,
   "symbol": "panel",

@@ -3,7 +3,7 @@ import Policy
 
 final class RecoveryTests: XCTestCase {
     private let hidden: Set<String> = ["com.openai.codex"]
-    private let cmd = Slot(7861, "dev.chanjeon.CmdVZen", left: false)
+    private let cmd = Slot(7861, "com.thezensuite.CmdVZen", left: false)
     private let chat = Slot(1564, "com.openai.codex", left: false)
 
     func testChatGPTBehindCmdVZen() {

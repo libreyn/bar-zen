@@ -263,6 +263,14 @@ def wait_for_draft(tag, commit, expected_id=None, assets=()):
     raise TimeoutError(f"GitHub has not confirmed {tag} yet. Retry with --resume.")
 
 
+def check_previous_identity(tag, current):
+    # A signed, bundle-bound feed must still work for the installed release.
+    require(re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+", tag), "Invalid previous release tag")
+    previous = plistlib.loads(git("show", f"refs/tags/{tag}:Info.plist").encode())
+    require(previous["CFBundleIdentifier"] == current["CFBundleIdentifier"],
+            "Bundle ID changed. Preserve the previous signed feed before publishing.")
+
+
 def publish(out, state):
     commit, version, branch = state["commit"], state["version"], state["branch"]
     tag = "v" + version
@@ -281,6 +289,7 @@ def publish(out, state):
         require(release["target_commitish"] == commit and not release["prerelease"],
                 "Release already exists for another target")
     if not release or release["draft"]:
+        check_previous_identity(state["previous"], p)
         require(not git("ls-remote", "origin", f"refs/tags/{tag}"), f"Existing tag {tag}")
         require(api("releases/latest")["tag_name"] == state["previous"], "Latest release changed")
         run("git", "push", "origin", f"{commit}:refs/heads/{branch}")
@@ -340,6 +349,7 @@ def main():
         require(notes and not re.search(r"[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]", notes),
                 "Provide nonempty English release notes")
         branch = check_remote()
+        check_previous_identity(previous, original)
         require(api("releases/latest")["tag_name"] == previous, "Checkout and latest release disagree")
         require(not release_for("v" + version) and
                 not git("ls-remote", "origin", f"refs/tags/v{version}"), "Release or tag already exists")

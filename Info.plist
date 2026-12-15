@@ -3,7 +3,7 @@
 <plist version="1.0"><dict>
 <key>NSHumanReadableCopyright</key><string>Copyright (c) 2026 Chan Mok Jeon · GPL-3.0-only</string>
 <key>CFBundleName</key><string>BarZen</string>
-<key>CFBundleIdentifier</key><string>io.github.chanjeon-dev.BarZen</string>
+<key>CFBundleIdentifier</key><string>com.thezensuite.BarZen</string>
 <key>CFBundleExecutable</key><string>BarZen</string>
 <key>CFBundleIconFile</key><string>AppIcon.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>

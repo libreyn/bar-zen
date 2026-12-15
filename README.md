@@ -49,6 +49,12 @@ The app pins [ZenKit](https://github.com/thezensuite/zen-kit) in Swift Package M
 
 Run `swift test` for the logic and offscreen UI tests. CI runs on macOS 15, 26 and 27. Each host renders synthetic views and compares its reviewed [reference set](https://github.com/thezensuite/zen-kit/blob/0.2.0/DESIGN.md#compatibility) when present. Run `python3 -B Tests/verify_app.py` after resolving dependencies to check metadata, the icon master and tracked text. [Device E2E](Tests/E2E.md) is separate.
 
+### Bundle migration
+
+This source uses `com.thezensuite.BarZen`. Quit the previous app before testing a replacement. The first launch imports missing preferences once and leaves the original domain intact. Check Accessibility and launch at login again in System Settings. macOS may require fresh approval.
+
+The signed appcast for the last public release identifies the previous bundle. Its automatic updates cannot deliver this bundle directly. Keep the existing key in Keychain. Only its account name goes in `ZenApp.json` as `sparkleSigningAccount`. A rehearsal can sign a candidate for the new ID. Publication checks the previous tag and stops on an identity change until a separate upgrade path preserves the signed feed for older installations.
+
 ### Release automation
 
 Use an Apple silicon Mac with Xcode, Python 3.9+, Git and the matching Sparkle key in the login Keychain. Start from a clean feature branch containing the latest `origin/main`. This workflow produces the current ad hoc build without Apple notarization.
