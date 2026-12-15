@@ -38,6 +38,41 @@ final class SettingsTests: XCTestCase {
         }
     }
 
+    @MainActor func testUnsupportedCallbacksCannotChangeSavedLayout() throws {
+        let domain = "BarZenTests." + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { preferences.removePersistentDomain(forName: domain) }
+        let savedOrder = ["first", "second"]
+        let savedHidden = ["first": "First"]
+        preferences.set(savedOrder, forKey: "order")
+        preferences.set(savedHidden, forKey: "hidden")
+        preferences.set(false, forKey: "paused")
+        let services = ZenServices(previewLogin: .off, trusted: true, updates: .unavailable)
+        let model = Manager(preview: services, os: ZenOSVersion(27), defaults: preferences)
+        let first = Tile(id: "first", name: "First", icon: NSImage(size: NSSize(width: 16, height: 16)), keys: [1])
+        model.tiles = [first, Tile(id: "second", name: "Second", icon: first.icon, keys: [2])]
+        model.order = savedOrder
+        model.hidden = savedHidden
+
+        // Even a callback outside the visible UI must respect the OS policy.
+        var completions = 0
+        model.reorder("first", "second")
+        model.toggle(first)
+        model.placeTile(first, hidden: false, onto: "second")
+        model.recover { completions += 1 }
+        model.screenChanged()
+
+        XCTAssertEqual(completions, 1)
+        XCTAssertFalse(model.busy)
+        XCTAssertFalse(model.paused)
+        XCTAssertEqual(model.generation, 0)
+        XCTAssertEqual(model.order, savedOrder)
+        XCTAssertEqual(model.hidden, savedHidden)
+        XCTAssertEqual(preferences.stringArray(forKey: "order"), savedOrder)
+        XCTAssertEqual(preferences.dictionary(forKey: "hidden") as? [String: String], savedHidden)
+        XCTAssertEqual(preferences.object(forKey: "paused") as? Bool, false)
+    }
+
     @MainActor
     func testSettingsInBothAppearances() throws {
         _ = NSApplication.shared

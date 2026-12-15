@@ -26,7 +26,7 @@ enum Scale: Int, CaseIterable {
 @MainActor
 final class Manager: ObservableObject {
     let services: ZenServices
-    let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
     lazy var button = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     lazy var divider = NSStatusBar.system.statusItem(withLength: 1)
     @Published var tiles = [Tile]()
@@ -44,7 +44,7 @@ final class Manager: ObservableObject {
     var generation = 0
     var order: [String]
     let handleKey = "barzen:handle"
-    var customLayout = UserDefaults.standard.bool(forKey:"customLayout")
+    var customLayout = false
     var skipped = Set<UInt32>()
     private var retryAfter: TimeInterval?
     private var layoutRecovery = LayoutRecovery()
@@ -71,7 +71,8 @@ final class Manager: ObservableObject {
     var showsHidingControls: Bool { supported && (!hidden.isEmpty || customLayout) }
     var canManage: Bool { menuAccess == .available && emergencyAvailable }
 
-    init(preview: ZenServices? = nil, os: ZenOSVersion = .current) {
+    init(preview: ZenServices? = nil, os: ZenOSVersion = .current, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         self.os = os
         let services = preview ?? ZenServices()
         self.services = services
@@ -81,9 +82,9 @@ final class Manager: ObservableObject {
             paused = false
             order = []
             size = .medium
-            customLayout = false
             return
         }
+        customLayout = defaults.bool(forKey:"customLayout")
         if let data = defaults.data(forKey:"origins") {
             origins = (try? JSONDecoder().decode([Origin].self,from:data)) ?? []
         }
@@ -138,7 +139,7 @@ final class Manager: ObservableObject {
     }
 
     func reorder(_ source: String, _ target: String) {
-        guard tiles.contains(where: { $0.id == source }) else { return }
+        guard supported, tiles.contains(where: { $0.id == source }) else { return }
         order = reordered(mergedOrder(order,live:tiles.map(\.id)), moving:source, onto:target)
         defaults.set(order, forKey:"order")
         refresh()
@@ -172,7 +173,7 @@ final class Manager: ObservableObject {
     }
 
     func screenChanged() {
-        guard !paused else { return }
+        guard supported, !paused else { return }
         generation += 1
         let token = generation
         busy = true
@@ -200,7 +201,7 @@ final class Manager: ObservableObject {
         return nextMove(visible.map(\.id),desired:desired,handle:buttonID)
     }
 
-    func sortVisible(_ token:Int) async {
+    private func sortVisible(_ token:Int) async {
         var tried = Set<String>()
         while customLayout && generation == token {
             let rows = Item.bar()
@@ -220,7 +221,7 @@ final class Manager: ObservableObject {
     }
 
     func toggle(_ tile: Tile) {
-        guard !busy, !activeMenu else { return }
+        guard supported, !busy, !activeMenu else { return }
         let adding = hidden[tile.id] == nil
         if adding && !canManage { return }
         hidden[tile.id] = adding ? tile.name : nil
@@ -245,11 +246,12 @@ final class Manager: ObservableObject {
     }
 
     func expand() {
+        guard supported else { return }
         divider.length = 1
         folded = false
     }
 
-    func restore(_ item:Item, in all:[Item], fallback:Item) async {
+    private func restore(_ item:Item, in all:[Item], fallback:Item) async {
         let previous = origins.last { $0.owner == item.key && $0.window == item.id }
         let neighbor = all.first { $0.id == previous?.next && $0.visible && $0.id != dividerID }
         let destination = neighbor ?? fallback
@@ -260,6 +262,7 @@ final class Manager: ObservableObject {
     }
 
     func recover(_ reason: String? = nil, transientLayout: Bool = false, finished: (() -> Void)? = nil) {
+        guard supported else { finished?(); return }
         // Explicit pause, emergency shortcut, crash recovery and permission
         // loss must always cancel any pending automatic resumption.
         if transientLayout { layoutRecovery.interrupted() }
@@ -273,7 +276,7 @@ final class Manager: ObservableObject {
         expand()
         message = reason
         button.button?.toolTip = reason ?? "BarZen · Pause Hiding"
-        guard !origins.isEmpty, ZenPermissions.live.isTrusted, supported else { finished?(); return }
+        guard !origins.isEmpty, ZenPermissions.live.isTrusted else { finished?(); return }
         busy = true
         let token = generation
         Task {
@@ -369,7 +372,7 @@ final class Manager: ObservableObject {
     }
 
     // Treat an uncertain placement as a reason to leave the bar expanded.
-    func apply(allowRetry:Bool = true, keepFolded:Bool = false) {
+    private func apply(allowRetry:Bool = true, keepFolded:Bool = false) {
         guard !busy, !activeMenu else { return }
         guard canManage, !paused else { expand(); return }
         if hidden.isEmpty && origins.isEmpty && !customLayout { expand(); return }
@@ -436,7 +439,7 @@ final class Manager: ObservableObject {
         }
     }
 
-    func arrange(_ token: Int) async {
+    private func arrange(_ token: Int) async {
         var attempted = Set<UInt32>()
         var retrying = Set<UInt32>()
         var check = PlacementCheck()
