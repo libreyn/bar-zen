@@ -14,7 +14,7 @@ Move selected menu bar apps into a compact panel and open their own menus from t
 [Download BarZen 0.6.1 for Apple silicon](https://github.com/thezensuite/bar-zen/releases/download/v0.6.1/BarZen-0.6.1-arm64.dmg) · [SHA-256 checksum](https://github.com/thezensuite/bar-zen/releases/download/v0.6.1/BarZen-0.6.1-arm64.dmg.sha256) · [All releases](https://github.com/thezensuite/bar-zen/releases)
 
 1. Open the DMG, drag BarZen into Applications, then launch it from Applications. Quit any previous version before replacing it.
-2. This build is ad hoc signed and has no Apple notarization. If macOS blocks it, verify the download and use **System Settings → Privacy & Security → Open Anyway** if you trust the app.
+2. Releases through v0.6.1 are ad hoc signed and have no Apple notarization. If macOS blocks an older release, verify the download and use **System Settings → Privacy & Security → Open Anyway** if you trust the app.
 
 3. Allow BarZen in System Settings → Privacy & Security → Accessibility. This lets it move and click status items. No Screen Recording permission is needed. Replacing an ad hoc build can require removing and adding the app again in Accessibility.
 4. Right-click BarZen and choose **Settings…**, or click the sliders in its popover. The separate settings window always opens on **Layout**. Drag icons between **Menu Bar** and **Hidden**, or right-click an icon to move it. Drop onto a neighbor to reorder. The BarZen button stays in the menu bar and can be used as an ordering reference. Click the status icon to open the hidden grid.
@@ -49,9 +49,9 @@ Forks must replace the feed URL, download base, bundle ID and public key before 
 
 Left-click opens the hidden icon grid. Right-click or Control-click opens the menu. Press ⌘, from the panel or choose **Settings…**. Each settings session starts on **Layout** and ends with **System**. Press Escape to dismiss the panel without selecting anything.
 
-The app pins [ZenKit](https://github.com/thezensuite/zen-kit) in Swift Package Manager. Follow the [design conventions](https://github.com/thezensuite/zen-kit/blob/0.2.0/DESIGN.md) for shared controls and icon exports. Product behavior stays in this repository. See [ZenApp.json](ZenApp.json) and [the light and dark settings snapshots](Tests/References).
+The app pins [ZenKit](https://github.com/thezensuite/zen-kit) in Swift Package Manager. Follow the [design conventions](https://github.com/thezensuite/zen-kit/blob/ecd4b0d5fe8db76eda55b4eb88c61ca8e301ee9b/DESIGN.md) for shared controls and icon exports. Product behavior stays in this repository. See [ZenApp.json](ZenApp.json) and [the light and dark settings snapshots](Tests/References).
 
-Run `swift test` for the logic and offscreen UI tests. CI runs on macOS 15, 26 and 27. Each host renders synthetic views and compares its reviewed [reference set](https://github.com/thezensuite/zen-kit/blob/0.2.0/DESIGN.md#compatibility) when present. Run `python3 -B Tests/verify_app.py` after resolving dependencies to check metadata, the icon master and tracked text. [Device E2E](Tests/E2E.md) is separate.
+Run `swift test` for the logic and offscreen UI tests. CI runs on macOS 15, 26 and 27. Each host renders synthetic views and compares its reviewed [reference set](https://github.com/thezensuite/zen-kit/blob/ecd4b0d5fe8db76eda55b4eb88c61ca8e301ee9b/DESIGN.md#compatibility) when present. Run `python3 -B Tests/verify_app.py` after resolving dependencies to check metadata, the icon master and tracked text. [Device E2E](Tests/E2E.md) is separate.
 
 ### Bundle migration
 
@@ -61,7 +61,9 @@ Existing installations use the original signed feed and bundle ID. Quit the olde
 
 ### Release automation
 
-See the [release guide](ci/README.md) for signing credentials, a manual rehearsal, activation and recovery. After activation a protected main push can publish a patch following the build matrix, notarization, Sparkle verification and GitHub draft checks. A manual rehearsal never publishes. Use `./release.py patch` for a local development rehearsal. The older local publication path requires direct branch updates and is incompatible with protected main.
+A protected push to `main` runs the [release workflow](ci/README.md). It builds a patch from the latest public tag, signs and notarizes the app and disk image, verifies both update channels and checks the uploaded draft before publication. Use the manual signing rehearsal in the guide to exercise the same pipeline without publishing.
+
+For a local rehearsal, run `./release.py patch` on a clean feature branch with the existing Sparkle key. To submit a local candidate to Apple without publishing, set `SIGN_IDENTITY` to the full Developer ID Application identity and `NOTARY_PROFILE` to the name of a local notarytool Keychain profile, then run `./release.py patch --notarize`. The script verifies the stapled DMG before generating the checksum and Sparkle signatures. Keep local artifacts in `dist/releases/`. The legacy local publication command requires direct branch updates and is incompatible with protected main.
 
 ## Recovery
 

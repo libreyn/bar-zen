@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import plistlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -110,13 +111,75 @@ class ReleaseTests(unittest.TestCase):
 
     def test_rehearsal_never_publishes(self):
         with patch.object(r, "clean_head", return_value="abc"), patch.object(r, "run"), \
-                patch.object(r, "build", return_value=self.out), patch.object(r, "publish") as publish, \
+                patch.object(r, "build", return_value=self.out) as build, patch.object(r, "publish") as publish, \
                 patch.object(r, "bump") as bump, patch.object(r, "api") as api, \
                 patch.object(sys, "argv", ["release.py", "patch"]):
             r.main()
+            build.assert_called_once_with(self.version, notarized=False)
             publish.assert_not_called()
             bump.assert_not_called()
             api.assert_not_called()
+
+    def test_notarized_rehearsal_does_not_publish(self):
+        with patch.object(r, "clean_head", return_value="abc"), patch.object(r, "run") as run, \
+                patch.object(r, "build", return_value=self.out) as build, patch.object(r, "publish") as publish, \
+                patch.object(r, "api") as api, patch.object(sys, "argv", ["release.py", "patch", "--notarize"]):
+            r.main()
+            run.assert_any_call("./notarize.sh", "check")
+            build.assert_called_once_with(self.version, notarized=True)
+            publish.assert_not_called()
+            api.assert_not_called()
+
+    def test_publication_requires_notarized_build_before_version_commit(self):
+        notes = self.root / "notes.md"
+        notes.write_text("Test release")
+
+        def previous_tag(command, *args):
+            if command == "show":
+                return plistlib.dumps(self.original).decode()
+            self.assertEqual(command, "ls-remote")
+            return ""
+
+        with patch.object(sys, "argv", ["release.py", "patch", "--publish", "--notes", str(notes)]), \
+                patch.object(r, "run"), patch.object(r, "clean_head", return_value="abc"), \
+                patch.object(r, "check_remote", return_value="feature"), patch.object(r, "git", side_effect=previous_tag), \
+                patch.object(r, "api", return_value={"tag_name": "v" + self.original[r.VERSION]}), \
+                patch.object(r, "release_for", return_value=None), patch.object(r, "bump") as bump, \
+                patch.object(r, "build", side_effect=ValueError("Rejected")) as build, \
+                patch.object(r, "publish") as publish:
+            with self.assertRaisesRegex(ValueError, "Rejected"):
+                r.main()
+            build.assert_called_once_with(self.version, notarized=True)
+            bump.assert_not_called()
+            publish.assert_not_called()
+
+    def test_package_keeps_development_images_out_of_release(self):
+        for notarized, mode, folder in [(True, "release", "dist/release"), (False, "dev", "dist")]:
+            with self.subTest(mode=mode), patch.object(r, "run") as run, patch.object(r, "verify"), \
+                    patch.object(r, "verify_payload") as verify:
+                dist = r.package(self.root, self.original, notarized=notarized)
+                self.assertEqual(dist, self.root / folder)
+                self.assertEqual([c.args for c in run.call_args_list],
+                                 [("./build.sh", mode), ("./sign-release.sh", mode)])
+                verify.assert_called_once_with(dist / r.files(self.original[r.VERSION])[0],
+                                               self.original, notarized=notarized, src=self.root)
+
+    def test_resume_rechecks_apple_signature_before_any_github_write(self):
+        state = self.candidate()
+        with patch.object(r, "ROOT", self.root), patch.object(r, "clean_head", return_value="abc"), \
+                patch.object(r, "check_remote", return_value="feature"), patch.object(r, "gh") as gh, \
+                patch.object(r, "run", side_effect=[None, ValueError("Missing ticket")]) as run:
+            with self.assertRaisesRegex(ValueError, "Missing ticket"):
+                r.publish(self.out, state)
+            self.assertEqual(run.call_args.args, ("./notarize.sh", "verify-image", self.out / r.files(self.version)[0]))
+            gh.assert_not_called()
+
+    def test_reject_mounted_app_and_always_detach(self):
+        with patch.object(r, "run", side_effect=[None, None, None, ValueError("Invalid app"), None]) as run:
+            with self.assertRaisesRegex(ValueError, "Invalid app"):
+                r.verify_payload(self.out / "test.dmg", self.original, notarized=True)
+            self.assertEqual(run.call_args_list[3].args[:2], ("./notarize.sh", "verify-app"))
+            self.assertEqual(run.call_args.args[:2], ("hdiutil", "detach"))
 
     def test_reject_unsafe_publication(self):
         with patch.object(r, "git", return_value="main"), self.assertRaises(ValueError):
@@ -169,6 +232,7 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Checksum"):
             r.verify(self.out, p)
 
+    @patch.object(r, "verify_payload", lambda *args, **kwargs: None)
     def test_retry_partial_draft_and_publish_only_after_verification(self):
         state = self.candidate()
         names = r.files(self.version)
@@ -218,6 +282,7 @@ class ReleaseTests(unittest.TestCase):
             r.publish(self.out, state)
             self.assertEqual(history, ["public"])
 
+    @patch.object(r, "verify_payload", lambda *args, **kwargs: None)
     def test_wrong_release_target_and_modified_candidate_cannot_publish(self):
         state = self.candidate()
         with patch.object(r, "ROOT", self.root), patch.object(r, "clean_head", return_value="abc"), \
@@ -263,6 +328,7 @@ class ReleaseTests(unittest.TestCase):
                 r.wait_for_latest(old["tag_name"], self.tag, "abc")
             sleep.assert_called_once()
 
+    @patch.object(r, "verify_payload", lambda *args, **kwargs: None)
     def test_fresh_draft_is_created_once_despite_a_stale_list(self):
         state = self.candidate()
         draft = dict(id=8, draft=True, prerelease=False, target_commitish="abc",
@@ -288,6 +354,73 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(r, "api", return_value=dict(workflow_runs=[run])), \
                 self.assertRaisesRegex(ValueError, "Build failed"):
             r.wait_for_build("abc", "feature")
+
+
+class AppleSigningTests(unittest.TestCase):
+    """Exercise the shell workflow with isolated tools and no Apple account."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.log = self.root / "commands"
+        self.log.touch()
+        tool = self.root / "tool"
+        tool.write_text("""#!/bin/bash
+set -eu
+cmd="$(basename "$0") $*"
+echo "$cmd" >> "$LOG"
+if [[ -n "$FAIL" && "$cmd" == *"$FAIL"* ]]; then exit 1; fi
+case "$cmd" in
+    security*) echo '1) hash "Developer ID Application: Example (ABCDE12345)"' ;;
+    'codesign --display'*) printf 'Timestamp=now\\nflags=0x10000(runtime)\\n' ;;
+    'codesign -dr'*) echo 'designated => anchor apple generic' ;;
+    'xcrun notarytool submit'*) echo "<plist version='1.0'><dict><key>status</key><string>$STATUS</string></dict></plist>" ;;
+esac
+""")
+        tool.chmod(0o755)
+        for name in ["security", "xcrun", "hdiutil", "codesign", "spctl"]:
+            (self.root / name).symlink_to(tool)
+        self.env = dict(PATH=f"{self.root}:/usr/bin:/bin", LOG=str(self.log), FAIL="", STATUS="Accepted",
+                        SIGN_IDENTITY="Developer ID Application: Example (ABCDE12345)", NOTARY_PROFILE="test")
+
+    def invoke(self, *args, ok=True, **changes):
+        self.log.write_text("")
+        result = subprocess.run([r.ROOT / "notarize.sh", *args], cwd=self.root,
+                                env={**self.env, **changes}, capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
+        return self.log.read_text()
+
+    def test_identity_and_profile_required(self):
+        self.invoke("check")
+        for changes in [dict(SIGN_IDENTITY=""), dict(SIGN_IDENTITY="-"), dict(NOTARY_PROFILE=""),
+                        dict(SIGN_IDENTITY="Apple Development: Example (ABCDE12345)"), dict(FAIL="security")]:
+            self.invoke("check", ok=False, **changes)
+
+    def test_sign_sparkle_inside_out_before_app(self):
+        log = self.invoke("sign-app", "Test.app")
+        signs = [line for line in log.splitlines() if line.startswith("codesign --force")]
+        self.assertEqual([Path(line.split()[-1]).name for line in signs],
+                         ["Installer.xpc", "Downloader.xpc", "Autoupdate", "Updater.app",
+                          "Sparkle.framework", "Test.app"])
+        self.assertIn("--preserve-metadata=entitlements", signs[1])
+        for line in signs:
+            self.assertIn("--options runtime --timestamp", line)
+            self.assertNotIn("--deep", line)
+        self.assertIn('certificate leaf[subject.OU] = "ABCDE12345"', log)
+        self.assertNotIn("Updater.app", self.invoke("sign-app", "Test.app", FAIL="Installer.xpc", ok=False))
+
+    def test_ticket_and_gatekeeper_are_mandatory(self):
+        log = self.invoke("submit", "Test.dmg")
+        steps = ["codesign --timestamp", "notarytool submit Test.dmg --keychain-profile test --wait",
+                 "stapler staple", "stapler validate", "spctl --assess"]
+        self.assertEqual([log.index(s) for s in steps], sorted(log.index(s) for s in steps))
+        for status in ["Invalid", "In Progress", ""]:
+            self.assertNotIn("stapler", self.invoke("submit", "Test.dmg", STATUS=status, ok=False))
+        for step in steps:
+            with self.subTest(step=step):
+                log = self.invoke("submit", "Test.dmg", FAIL=step, ok=False)
+                self.assertIn(step, log.splitlines()[-1])
 
 
 if __name__ == "__main__":
