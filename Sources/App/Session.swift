@@ -1,3 +1,4 @@
+import ZenModule
 import ZenCompatibility
 import ZenUI
 import ZenSystem
@@ -5,17 +6,18 @@ import AppKit
 import SwiftUI
 import Carbon.HIToolbox
 
-private func emergency(_:EventHandlerCallRef?, event:EventRef?, context:UnsafeMutableRawPointer?) -> OSStatus {
-    guard ZenShortcut.pressedID(event, signature: 0x425A454E) == 1 else {
-        return OSStatus(eventNotHandledErr)
-    }
-    DispatchQueue.main.async { (NSApp.delegate as? Controller)?.model.recover() }
-    return noErr
-}
-
 @MainActor
-final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    let model = Manager()
+final class Controller: NSObject, ZenSession, NSWindowDelegate {
+    let model: Manager
+    let context: ZenModuleContext
+    private var handler: ZenHotKeyHandler?
+    private var active = false
+
+    init(context: ZenModuleContext) {
+        self.context = context
+        model = Manager(services: context.services, defaults: context.defaults)
+    }
+
     let panel = ZenPanel()
     private var settingsWindow: NSWindow?
     var hotkey: ZenShortcut?
@@ -24,14 +26,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var timer: Timer?
     var sizing: NSKeyValueObservation?
 
-    func applicationDidFinishLaunching(_ notification:Notification) {
-        model.services.start()
+    func start() {
+        active = true
         panel.delegate = self
         model.closePanel = { [weak self] in self?.dismiss() }
         ZenStatusMenu.configure(model.button, product: "BarZen", fallback: "menubar.rectangle",
                                 target: self, action: #selector(toggle))
-        var type = EventTypeSpec(eventClass:OSType(kEventClassKeyboard),eventKind:UInt32(kEventHotKeyPressed))
-        if model.supported, InstallEventHandler(GetApplicationEventTarget(), emergency, 1, &type, nil, nil) == noErr {
+        if model.supported {
+            handler = ZenHotKeyHandler(signature: 0x425A454E) { [weak self] id in
+                guard id == 1 else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.active else { return }
+                    self.model.recover()
+                }
+            }
+        }
+        if handler != nil {
             hotkey = ZenShortcut(keyCode: kVK_ANSI_H, modifiers: UInt32(controlKey | optionKey | cmdKey),
                                  signature: 0x425A454E)
         }
@@ -45,14 +55,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return event
         }
         guard model.supported else {
-            if !UserDefaults.standard.bool(forKey:"welcomed") { present() }
+            if !model.defaults.bool(forKey:"welcomed") { present() }
             return
         }
-        if UserDefaults.standard.bool(forKey:"unclean") {
+        if model.defaults.bool(forKey:"unclean") {
             model.recover("BarZen quit unexpectedly. Hiding is paused.")
         }
-        UserDefaults.standard.set(true,forKey:"unclean")
-        UserDefaults.standard.synchronize()
+        model.defaults.set(true,forKey:"unclean")
+        model.defaults.synchronize()
         timer = Timer.scheduledTimer(withTimeInterval:2,repeats:true) { [weak self] _ in
             MainActor.assumeIsolated { self?.model.tick() }
         }
@@ -61,8 +71,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NotificationCenter.default.addObserver(self,selector:#selector(screenChange),
             name:NSApplication.didChangeScreenParametersNotification,object:nil)
         model.refresh()
-        if !UserDefaults.standard.bool(forKey:"welcomed") || model.paused {
-            UserDefaults.standard.set(true,forKey:"welcomed")
+        if !model.defaults.bool(forKey:"welcomed") || model.paused {
+            model.defaults.set(true,forKey:"welcomed")
             present()
         }
     }
@@ -70,26 +80,32 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func screenChange() {
         model.screenChanged()
     }
-    func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
-        if model.paused && !model.busy { return .terminateNow }
-        guard !model.origins.isEmpty, ZenPermissions.live.isTrusted, model.supported else { return .terminateNow }
-        let wasPaused = model.paused
-        model.recover {
-            UserDefaults.standard.set(wasPaused,forKey:"paused")
-            sender.reply(toApplicationShouldTerminate:true)
-        }
-        return .terminateLater
+    func presentFeature() { present() }
+
+    func settingsView() -> AnyView {
+        context.settings(BarSettings(model: model)
+            .onAppear { self.model.editing = true }
+            .onDisappear { self.model.editing = false })
     }
-    func applicationWillTerminate(_ notification:Notification) {
-        guard model.supported else { return }
-        model.expand()
-        UserDefaults.standard.set(false,forKey:"unclean")
+
+    func stop() async {
+        active = false
+        timer?.invalidate()
+        timer = nil
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
+        if let escape { NSEvent.removeMonitor(escape) }
+        escape = nil
         hotkey = nil
+        handler = nil
+        dismiss()
+        panel.delegate = nil
+        settingsWindow?.close()
+        settingsWindow = nil
+        model.button.button?.isEnabled = false
+        await model.shutdown()
     }
-    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool) -> Bool {
-        present()
-        return true
-    }
+
     @objc func toggle() {
         if ZenStatusMenu.isSecondaryClick(NSApp.currentEvent) {
             dismiss()
@@ -101,7 +117,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 menu.autoenablesItems = false
                 action.isEnabled = !model.paused || (model.canManage && !model.busy)
             }
-            ZenStatusMenu.append(to: menu, product: "BarZen", target: self, settings: #selector(openSettings))
+            ZenStatusMenu.append(to: menu, product: "BarZen", target: self, settings: #selector(openSettings),
+                                 includeQuit: context.standalone)
             ZenStatusMenu.present(menu, on: model.button)
         } else if panel.isVisible { dismiss() } else {
             present()
@@ -114,10 +131,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc func openSettings() {
         dismiss()
+        if let request = context.requestSettings { request(); return }
         settingsWindow?.close()
         model.refresh()
         model.editing = true
-        let window = ZenSettingsWindow.make(product: "BarZen", delegate: self) { BarSettings(model: model) }
+        let window = ZenSettingsWindow.make(product: "BarZen", delegate: self) { settingsView() }
         settingsWindow = window
         ZenSettingsWindow.show(window)
     }
@@ -130,6 +148,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func place(_ size:CGSize) {
+        guard active else { return }
         guard let button = model.button.button, let window = button.window,
               let screen = window.screen ?? NSScreen.main else { return }
         let rect = screen.visibleFrame
@@ -163,27 +182,4 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.contentView = nil
         model.button.button?.highlight(false)
     }
-}
-
-MainActor.assumeIsolated {
-if let bundle = Bundle.main.bundleIdentifier,
-   let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
-       .first(where: { $0.processIdentifier != getpid() && !$0.isTerminated }) {
-    running.activate(options: [])
-    exit(0)
-}
-if Bundle.main.bundleIdentifier == BundleMigration.current {
-    // Do not start two sets of hotkeys or two writers during a manual upgrade.
-    if NSRunningApplication.runningApplications(withBundleIdentifier: BundleMigration.previous)
-        .contains(where: { !$0.isTerminated }) {
-        NSLog("Quit the earlier version of BarZen before opening this version.")
-        exit(1)
-    }
-    BundleMigration.run()
-}
-let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
-let controller = Controller()
-app.delegate = controller
-app.run()
 }

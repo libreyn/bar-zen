@@ -9,12 +9,18 @@ Move selected menu bar apps into a compact panel and open their own menus from t
 
 [Latest release and downloads](https://github.com/thezensuite/bar-zen/releases/latest)
 
-**Previous bundle ID**
+**Upgrading from v0.6.1 or earlier?** Quit BarZen and install the latest notarized DMG manually once. The new bundle ID uses a separate signed update feed. Check Accessibility and login settings after launch.
+
+<details>
+<summary>Last release with the previous bundle ID</summary>
+
 
 [Download BarZen 0.6.1 for Apple silicon](https://github.com/thezensuite/bar-zen/releases/download/v0.6.1/BarZen-0.6.1-arm64.dmg) · [SHA-256 checksum](https://github.com/thezensuite/bar-zen/releases/download/v0.6.1/BarZen-0.6.1-arm64.dmg.sha256) · [All releases](https://github.com/thezensuite/bar-zen/releases)
 
+</details>
+
 1. Open the DMG, drag BarZen into Applications, then launch it from Applications. Quit any previous version before replacing it.
-2. This build is ad hoc signed and has no Apple notarization. If macOS blocks it, verify the download and use **System Settings → Privacy & Security → Open Anyway** if you trust the app.
+2. Releases through v0.6.1 are ad hoc signed and have no Apple notarization. If macOS blocks an older release, verify the download and use **System Settings → Privacy & Security → Open Anyway** if you trust the app.
 
 3. Allow BarZen in System Settings → Privacy & Security → Accessibility. This lets it move and click status items. No Screen Recording permission is needed. Replacing an ad hoc build can require removing and adding the app again in Accessibility.
 4. Right-click BarZen and choose **Settings…**, or click the sliders in its popover. The separate settings window always opens on **Layout**. Drag icons between **Menu Bar** and **Hidden**, or right-click an icon to move it. Drop onto a neighbor to reorder. The BarZen button stays in the menu bar and can be used as an ordering reference. Click the status icon to open the hidden grid.
@@ -24,7 +30,7 @@ Adjust icon size in **Layout**. Open **System** for login, Accessibility and upd
 
 ## Updates
 
-Install the latest DMG manually if upgrading from a version before 0.4.0. Starting with 0.4.0, [Sparkle](https://sparkle-project.org/) checks GitHub Releases daily and downloads verified updates for installation when you quit. You may also be prompted to restart. Use **Auto Update** to disable scheduled checks and downloads, or **Check Now** to check manually. An update can still require renewing Accessibility access.
+After the one-time manual upgrade, [Sparkle](https://sparkle-project.org/) checks GitHub Releases daily and downloads verified updates for installation when you quit. You may also be prompted to restart. Use **Auto Update** to disable scheduled checks and downloads, or **Check Now** to check manually. An update can still require renewing Accessibility access.
 
 ## Build from source
 
@@ -49,9 +55,9 @@ Forks must replace the feed URL, download base, bundle ID and public key before 
 
 Left-click opens the hidden icon grid. Right-click or Control-click opens the menu. Press ⌘, from the panel or choose **Settings…**. Each settings session starts on **Layout** and ends with **System**. Press Escape to dismiss the panel without selecting anything.
 
-The app pins [ZenKit](https://github.com/thezensuite/zen-kit) in Swift Package Manager. Follow the [design conventions](https://github.com/thezensuite/zen-kit/blob/0.2.0/DESIGN.md) for shared controls and icon exports. Product behavior stays in this repository. See [ZenApp.json](ZenApp.json) and [the light and dark settings snapshots](Tests/References).
+The app pins [ZenKit](https://github.com/thezensuite/zen-kit) in Swift Package Manager. Follow the [design conventions](https://github.com/thezensuite/zen-kit/blob/ecd4b0d5fe8db76eda55b4eb88c61ca8e301ee9b/DESIGN.md) for shared controls and icon exports. Product behavior stays in this repository. See [ZenApp.json](ZenApp.json) and [the light and dark settings snapshots](Tests/References).
 
-Run `swift test` for the logic and offscreen UI tests. CI runs on macOS 15, 26 and 27. Each host renders synthetic views and compares its reviewed [reference set](https://github.com/thezensuite/zen-kit/blob/0.2.0/DESIGN.md#compatibility) when present. Run `python3 -B Tests/verify_app.py` after resolving dependencies to check metadata, the icon master and tracked text. [Device E2E](Tests/E2E.md) is separate.
+Run `swift test` for the logic and offscreen UI tests. CI runs on macOS 15, 26 and 27. Each host renders synthetic views and compares its reviewed [reference set](https://github.com/thezensuite/zen-kit/blob/ecd4b0d5fe8db76eda55b4eb88c61ca8e301ee9b/DESIGN.md#compatibility) when present. Run `python3 -B Tests/verify_app.py` after resolving dependencies to check metadata, the icon master and tracked text. [Device E2E](Tests/E2E.md) is separate.
 
 ### Bundle migration
 
@@ -61,7 +67,9 @@ Existing installations use the original signed feed and bundle ID. Quit the olde
 
 ### Release automation
 
-See the [release guide](ci/README.md) for signing credentials, a manual rehearsal, activation and recovery. After activation a protected main push can publish a patch following the build matrix, notarization, Sparkle verification and GitHub draft checks. A manual rehearsal never publishes. Use `./release.py patch` for a local development rehearsal. The older local publication path requires direct branch updates and is incompatible with protected main.
+A protected push to `main` runs the [release workflow](ci/README.md). It builds a patch from the latest public tag, signs and notarizes the app and disk image, verifies both update channels and checks the uploaded draft before publication. Use the manual signing rehearsal in the guide to exercise the same pipeline without publishing.
+
+For a local rehearsal, run `./release.py patch` on a clean feature branch with the existing Sparkle key. To submit a local candidate to Apple without publishing, set `SIGN_IDENTITY` to the full Developer ID Application identity and `NOTARY_PROFILE` to the name of a local notarytool Keychain profile, then run `./release.py patch --notarize`. The script verifies the stapled DMG before generating the checksum and Sparkle signatures. Keep local artifacts in `dist/releases/`. The legacy local publication command requires direct branch updates and is incompatible with protected main.
 
 ## Recovery
 
@@ -75,7 +83,8 @@ The divider belongs to BarZen and disappears if the process exits. After an unex
 - A status item acts as a spacer. BarZen requests Command-drags with Quartz events, checks placement and folds only after verifying the boundary. Event routing depends on undocumented macOS window behavior and can change with OS updates.
 - Opening a tile temporarily brings just that item next to BarZen while the divider stays folded. BarZen tries the Accessibility press action first for primary menus. Synthetic mouse events briefly mask and restore the pointer. A small shift is still possible, particularly on multi-display setups. BarZen tracks windows belonging to the app to estimate when its menu closes. Apps with unusual popovers may behave differently. Use the recovery shortcut if needed.
 - Menu bar space, multiple displays, full-screen apps and automatic menu bar hiding can affect item placement. After wake or display changes, BarZen waits for the bar to settle and reapplies your choices unless paused. The first manual visible reorder or drag back to the bar saves the relative order of managed icons. The editor omits unmanaged items, so spacing and absolute positions may vary.
-- If a new app starts behind the folded divider, BarZen brings its icon into view without unfolding the other icons. When a move fails, BarZen leaves that item visible and continues when possible. An unknown item on the hidden side triggers a fresh divider and rescan. If the boundary still cannot be verified, hiding pauses to keep other icons accessible. BarZen can retry up to twice after two matching, safe scans. A manual pause stays in effect until you resume.
+- On launch or resume, BarZen can move its divider past a contiguous group of identified apps that should stay visible. If that fails, it tries individual icons, starting with the nearest one. When the bar is already folded, a new app can return to view without exposing the hidden group.
+- Automatic moves wait for idle input. An icon that refuses to hide stays visible while other moves continue. Use **Pause Hiding** and **Resume Hiding** to retry. An unknown item on the hidden side triggers a fresh divider and rescan. If the boundary still cannot be verified, hiding pauses to keep other icons accessible. BarZen can retry up to twice after two matching, safe scans. A manual pause stays in effect until you resume.
 - Choices, order and recovery metadata stay in local preferences. BarZen has no accounts or analytics. Update checks and downloads contact GitHub Releases.
 
 ## License
@@ -87,3 +96,12 @@ For the corresponding source, open the [release for your version](https://github
 ---
 
 Part of [Zen Suite](https://github.com/thezensuite).
+
+## Standalone app and library
+
+The BarZen executable and an embedding host use the same BarModule library product.
+Import BarModule and ZenModule, then register BarModule() with ZenModuleHost.
+Registration is inert. Start shared services once in the host, enable the module explicitly,
+and await disable or shutdown before discarding it. Embedded settings use an isolated domain.
+The standalone launcher retains the existing app identity, updater and settings.
+Use the full ZenKit revision in Package.swift across all feature dependencies until the module API is tagged.

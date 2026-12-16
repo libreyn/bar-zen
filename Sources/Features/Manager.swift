@@ -26,7 +26,7 @@ enum Scale: Int, CaseIterable {
 @MainActor
 final class Manager: ObservableObject {
     let services: ZenServices
-    let defaults = UserDefaults.standard
+    let defaults: UserDefaults
     lazy var button = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     lazy var divider = NSStatusBar.system.statusItem(withLength: 1)
     @Published var tiles = [Tile]()
@@ -44,10 +44,12 @@ final class Manager: ObservableObject {
     var generation = 0
     var order: [String]
     let handleKey = "barzen:handle"
-    var customLayout = UserDefaults.standard.bool(forKey:"customLayout")
+    var customLayout = false
     var skipped = Set<UInt32>()
+    private var deferredLayout = false
     private var retryAfter: TimeInterval?
     private var layoutRecovery = LayoutRecovery()
+    private var arrivals = ArrivalCheck()
     var closePanel: () -> Void = {}
     // Only restore items moved by BarZen. Window IDs are transient across launches.
     struct Origin: Codable {
@@ -71,9 +73,11 @@ final class Manager: ObservableObject {
     var showsHidingControls: Bool { supported && (!hidden.isEmpty || customLayout) }
     var canManage: Bool { menuAccess == .available && emergencyAvailable }
 
-    init(preview: ZenServices? = nil, os: ZenOSVersion = .current) {
+    init(preview: ZenServices? = nil, os: ZenOSVersion = .current,
+         services live: ZenServices? = nil, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         self.os = os
-        let services = preview ?? ZenServices()
+        let services = preview ?? live ?? ZenServices()
         self.services = services
         trusted = services.trusted
         if preview != nil {
@@ -81,9 +85,9 @@ final class Manager: ObservableObject {
             paused = false
             order = []
             size = .medium
-            customLayout = false
             return
         }
+        customLayout = defaults.bool(forKey:"customLayout")
         if let data = defaults.data(forKey:"origins") {
             origins = (try? JSONDecoder().decode([Origin].self,from:data)) ?? []
         }
@@ -95,12 +99,42 @@ final class Manager: ObservableObject {
         // AppKit saves the divider's last folded position. On a fresh launch
         // it may put unrelated items on the hidden side before the first scan.
         // Keep the user's button position, reset only the internal divider.
-        defaults.removeObject(forKey:"NSStatusItem Preferred Position Boundary")
-        defaults.register(defaults: ["NSStatusItem Preferred Position BarZen": 240,
+        UserDefaults.standard.removeObject(forKey:"NSStatusItem Preferred Position Boundary")
+        UserDefaults.standard.register(defaults: ["NSStatusItem Preferred Position BarZen": 240,
                                      "NSStatusItem Preferred Position Boundary": 10000])
         button.autosaveName = "BarZen"
         divider.autosaveName = "Boundary"
         divider.button?.isEnabled = false
+    }
+
+    private var pending: [UUID: Task<Void, Never>] = [:]
+
+    private func schedule(_ operation: @escaping @MainActor () async -> Void) {
+        let key = UUID()
+        pending[key] = Task { [weak self] in
+            await operation()
+            self?.pending[key] = nil
+        }
+    }
+
+    /// Let an in-flight drag finish before recovering the original positions.
+    /// Keep the divider alive until all asynchronous work has completed.
+    func shutdown() async {
+        generation += 1
+        for job in Array(pending.values) { await job.value }
+        if supported {
+            let wasPaused = paused
+            if !origins.isEmpty && ZenPermissions.live.isTrusted {
+                await withCheckedContinuation { continuation in
+                    recover { continuation.resume() }
+                }
+                defaults.set(wasPaused, forKey: "paused")
+            }
+            expand()
+            defaults.set(false, forKey: "unclean")
+            NSStatusBar.system.removeStatusItem(divider)
+        }
+        NSStatusBar.system.removeStatusItem(button)
     }
 
     func refresh() {
@@ -138,7 +172,7 @@ final class Manager: ObservableObject {
     }
 
     func reorder(_ source: String, _ target: String) {
-        guard tiles.contains(where: { $0.id == source }) else { return }
+        guard supported, tiles.contains(where: { $0.id == source }) else { return }
         order = reordered(mergedOrder(order,live:tiles.map(\.id)), moving:source, onto:target)
         defaults.set(order, forKey:"order")
         refresh()
@@ -164,7 +198,7 @@ final class Manager: ObservableObject {
             skipped.removeAll()
             message = nil
             let token = generation
-            Task {
+            schedule { [self] in
                 await sortVisible(token)
                 if token == generation { busy = false; refresh() }
             }
@@ -172,17 +206,19 @@ final class Manager: ObservableObject {
     }
 
     func screenChanged() {
-        guard !paused else { return }
+        guard supported, !paused else { return }
         generation += 1
         let token = generation
         busy = true
         activeMenu = false
         // Wait for the display and status windows to settle after wake/hotplug.
-        Task {
+        schedule { [self] in
             try? await Task.sleep(for:.milliseconds(1400))
             guard token == generation else { return }
             busy = false
             refresh()
+            skipped.removeAll()
+            arrivals = ArrivalCheck()
             apply(keepFolded:true)
         }
     }
@@ -200,9 +236,22 @@ final class Manager: ObservableObject {
         return nextMove(visible.map(\.id),desired:desired,handle:buttonID)
     }
 
-    func sortVisible(_ token:Int) async {
+    // Yield instead of rescanning the entire bar while the user is working.
+    // The regular timer can start a fresh pass after a long gesture.
+    private func waitForInput(_ token: Int) async -> Bool {
+        for _ in 0..<8 {
+            guard token == generation else { return false }
+            if dragInputIsIdle() { return true }
+            try? await Task.sleep(for:.milliseconds(100))
+        }
+        if token == generation && !paused { deferredLayout = true }
+        return false
+    }
+
+    private func sortVisible(_ token:Int) async {
         var tried = Set<String>()
         while customLayout && generation == token {
+            guard await waitForInput(token) else { return }
             let rows = Item.bar()
             guard let move = ordering(rows),
                   let source = rows.first(where:{$0.id == move.source}),
@@ -215,12 +264,15 @@ final class Manager: ObservableObject {
             }
             if await drag(source,beside:target,left:move.left) {
                 try? await Task.sleep(for:.milliseconds(260))
-            } else { return }
+            } else {
+                if !dragInputIsIdle() { deferredLayout = true }
+                return
+            }
         }
     }
 
     func toggle(_ tile: Tile) {
-        guard !busy, !activeMenu else { return }
+        guard supported, !busy, !activeMenu else { return }
         let adding = hidden[tile.id] == nil
         if adding && !canManage { return }
         hidden[tile.id] = adding ? tile.name : nil
@@ -245,11 +297,12 @@ final class Manager: ObservableObject {
     }
 
     func expand() {
+        guard supported else { return }
         divider.length = 1
         folded = false
     }
 
-    func restore(_ item:Item, in all:[Item], fallback:Item) async {
+    private func restore(_ item:Item, in all:[Item], fallback:Item) async {
         let previous = origins.last { $0.owner == item.key && $0.window == item.id }
         let neighbor = all.first { $0.id == previous?.next && $0.visible && $0.id != dividerID }
         let destination = neighbor ?? fallback
@@ -260,12 +313,14 @@ final class Manager: ObservableObject {
     }
 
     func recover(_ reason: String? = nil, transientLayout: Bool = false, finished: (() -> Void)? = nil) {
+        guard supported else { finished?(); return }
         // Explicit pause, emergency shortcut, crash recovery and permission
         // loss must always cancel any pending automatic resumption.
         if transientLayout { layoutRecovery.interrupted() }
         else { layoutRecovery = LayoutRecovery() }
         generation += 1
         retryAfter = nil
+        deferredLayout = false
         paused = true
         defaults.set(!layoutRecovery.waiting, forKey:"paused")
         activeMenu = false
@@ -273,14 +328,14 @@ final class Manager: ObservableObject {
         expand()
         message = reason
         button.button?.toolTip = reason ?? "BarZen · Pause Hiding"
-        guard !origins.isEmpty, ZenPermissions.live.isTrusted, supported else { finished?(); return }
+        guard !origins.isEmpty, ZenPermissions.live.isTrusted else { finished?(); return }
         busy = true
         let token = generation
-        Task {
+        schedule { [self] in
             defer { finished?() }
             try? await Task.sleep(for:.milliseconds(320))
             for entry in origins.reversed() {
-                guard token == generation else { return }
+                guard await waitForInput(token) else { break }
                 let all = Item.bar()
                 guard let handle = all.first(where:{ $0.id == buttonID }),
                       let item = all.first(where:{ $0.key == entry.owner && $0.id == entry.window }) else { continue }
@@ -300,6 +355,7 @@ final class Manager: ObservableObject {
     func resume() {
         guard canManage, !busy else { return }
         layoutRecovery = LayoutRecovery()
+        arrivals = ArrivalCheck()
         beginHiding()
     }
 
@@ -319,10 +375,13 @@ final class Manager: ObservableObject {
             else if !paused { apply() }
             return
         }
-        if let deadline = retryAfter, ProcessInfo.processInfo.systemUptime >= deadline,
-           !paused, canManage, !CGEventSource.buttonState(.combinedSessionState, button:.left) {
-            apply(allowRetry:false, keepFolded:true)
-            return
+        if !paused && canManage {
+            guard dragInputIsIdle() else { return }
+            if let deadline = retryAfter, ProcessInfo.processInfo.systemUptime < deadline { return }
+            if deferredLayout || retryAfter != nil {
+                apply(keepFolded:true)
+                return
+            }
         }
         if hidden.isEmpty && !customLayout && !editing { return }
         let rows = Item.bar()
@@ -335,19 +394,30 @@ final class Manager: ObservableObject {
         if membershipChanged {
             lastExtras = extras
             lastIDs = ids
+            if !skipped.isEmpty {
+                skipped.formIntersection(ids)
+                if skipped.isEmpty && !paused { message = nil }
+            }
             refresh()
         }
         if paused && layoutRecovery.waiting {
             var slots: [Slot]?
-            if canManage, !CGEventSource.buttonState(.combinedSessionState, button:.left),
+            var repairable = Set<UInt32>()
+            if canManage, dragInputIsIdle(),
                let boundary = rows.first(where: { $0.id == dividerID }),
                let handle = rows.first(where: { $0.id == buttonID && $0.visible }),
                boundary.frame.minX < handle.frame.minX {
-                slots = placementRows(rows, boundary:boundary).map {
+                let bar = placementRows(rows, boundary:boundary)
+                let left = leftArrivals(bar, boundary:boundary)
+                for item in left where item.eligible && item.visible && !arrivals.exhausted(item.id)
+                    && item.attached(to:boundary.frame, in:left) {
+                    repairable.insert(item.id)
+                }
+                slots = bar.map {
                     Slot($0.id, $0.key, left:$0.frame.midX < boundary.frame.minX)
                 }
             }
-            if layoutRecovery.ready(slots, hiding:Set(hidden.keys)) { beginHiding() }
+            if layoutRecovery.ready(slots, hiding:Set(hidden.keys), repairable:repairable) { beginHiding() }
             return
         }
         guard !paused, canManage, !hidden.isEmpty || customLayout else { return }
@@ -369,29 +439,32 @@ final class Manager: ObservableObject {
     }
 
     // Treat an uncertain placement as a reason to leave the bar expanded.
-    func apply(allowRetry:Bool = true, keepFolded:Bool = false) {
+    private func apply(keepFolded:Bool = false) {
         guard !busy, !activeMenu else { return }
         guard canManage, !paused else { expand(); return }
-        if hidden.isEmpty && origins.isEmpty && !customLayout { expand(); return }
         retryAfter = nil
-        skipped.removeAll()
+        deferredLayout = false
+        if hidden.isEmpty && origins.isEmpty && !customLayout { expand(); return }
+        // An unrelated launch must not restart failed drags indefinitely.
+        // Explicit edits, resume and display changes grant a fresh attempt.
+        if !keepFolded { skipped.removeAll() }
         busy = true
-        message = nil
+        if skipped.isEmpty { message = nil }
         button.button?.toolTip = "BarZen"
         let token = generation
         // A new icon or a display notification shouldn't briefly reveal all
         // hidden apps. Reconcile in place unless the user edited the layout.
         if !keepFolded || !folded { expand() }
-        Task {
+        schedule { [self] in
             await arrange(token)
-            if token == generation { await sortVisible(token) }
+            if token == generation && !deferredLayout { await sortVisible(token) }
             guard token == generation else { return }
             busy = false
-            layoutRecovery = LayoutRecovery()
-            refresh()
-            if allowRetry && !skipped.isEmpty {
-                retryAfter = ProcessInfo.processInfo.systemUptime + 3
+            if !deferredLayout {
+                layoutRecovery = LayoutRecovery()
+                arrivals = ArrivalCheck()
             }
+            refresh()
         }
     }
 
@@ -436,17 +509,27 @@ final class Manager: ObservableObject {
         }
     }
 
-    func arrange(_ token: Int) async {
+    private func leftArrivals(_ bar: [Item], boundary: Item) -> [Arrival] {
+        bar.filter { $0.frame.midX < boundary.frame.minX }.map { row in
+            let eligible = row.key.map { key in
+                hidden[key] == nil && row.app?.isTerminated == false &&
+                !origins.contains { $0.owner == key && $0.window == row.id }
+            } ?? false
+            return Arrival(row.id, frame:row.frame, visible:row.visible, eligible:eligible)
+        }
+    }
+
+    private func arrange(_ token: Int) async {
         var attempted = Set<UInt32>()
         var retrying = Set<UInt32>()
         var check = PlacementCheck()
-        var arrivals = ArrivalCheck()
         var bypass = Bypass()
         var foldedBypass = Bypass()
         var reset = false
         while token == generation {
             try? await Task.sleep(for:.milliseconds(240))
-            guard generation == token else { return }
+            guard await waitForInput(token) else { return }
+            guard ZenPermissions.live.isTrusted else { recover("Check Accessibility access for BarZen."); return }
             let all = Item.bar()
             guard let boundary = all.first(where: { $0.id == dividerID }),
                   let handle = all.first(where: { $0.id == buttonID }), handle.visible,
@@ -484,21 +567,18 @@ final class Manager: ObservableObject {
                     guard visible.contains(buttonID), kept.intersection(remaining).isSubset(of:visible) else {
                         recover("The layout changed. All icons are visible.", transientLayout:true); return
                     }
-                    missed = after.filter { $0.visible && hidden[$0.key ?? ""] != nil }
+                    missed = after.filter { $0.visible && !skipped.contains($0.id) && hidden[$0.key ?? ""] != nil }
                     guard let wall = after.first(where: { $0.id == dividerID }),
                           let target = missed.first, let owner = target.key else { break }
                     let rows = placementRows(after, boundary:wall) + after.filter { $0.id == buttonID }
                     guard let source = bypassSource(for:target, boundary:wall, rows:rows,
                                                     state:&foldedBypass) else { break }
+                    guard dragInputIsIdle() else { deferredLayout = true; return }
                     remember(target, owner:owner, in:after)
                     guard await drag(source, beside:target, left:false, dividerID:dividerID) else { break }
                 }
                 guard token == generation else { return }
-                if missed.isEmpty && !skipped.isEmpty {
-                    skipped.removeAll()
-                    message = nil
-                }
-                let late = missed.filter { !skipped.contains($0.id) && !retrying.contains($0.id) }
+                let late = missed.filter { !retrying.contains($0.id) }
                 if !late.isEmpty {
                     retrying.formUnion(late.map(\.id))
                     attempted.subtract(late.map(\.id))
@@ -517,20 +597,28 @@ final class Manager: ObservableObject {
                 }
                 // A held mouse prevents a Command-drag. Wait for the user's
                 // gesture to finish instead of consuming the retry budget.
-                if CGEventSource.buttonState(.combinedSessionState, button:.left) { continue }
+                if !dragInputIsIdle() { continue }
                 if !left && !origins.contains(where: { $0.owner == owner && $0.window == id }) {
-                    // New status items start at the far left. Bring just this one
-                    // out, without saving a hidden position to restore on quit.
-                    if folded, !item.visible, item.app?.isTerminated == false,
-                       arrivals.canReveal(id, frame:item.frame, divider:boundary.frame, row:bar.map(\.frame)) {
+                    // Only repair live, identified arrivals. Never record the
+                    // wrong side of the divider as their original position.
+                    let arrivalsOnLeft = leftArrivals(bar, boundary:boundary)
+                    switch arrivals.repair(id, folded:folded, divider:boundary.frame, left:arrivalsOnLeft) {
+                    case .shiftDivider(let target):
+                        if let anchor = bar.first(where: { $0.id == target }) {
+                            _ = await drag(boundary, beside:anchor, left:true, dividerID:dividerID)
+                        }
+                        continue
+                    case .reveal:
                         let firstVisible = bar.first {
-                            $0.visible && $0.frame.minX >= boundary.frame.maxX - 1 && $0.key != nil
+                            $0.visible && $0.frame.minX >= boundary.frame.maxX - 1 &&
+                            $0.frame.minX < handle.frame.minX && $0.key != nil
                         }
                         await restore(item,in:all,fallback:firstVisible ?? handle)
                         continue
+                    case nil:
+                        if !reset { reset = true; attempted.removeAll(); resetDivider(); continue }
+                        recover("Could not move \(item.name) to the visible side.", transientLayout:true); return
                     }
-                    if !reset { reset = true; attempted.removeAll(); resetDivider(); continue }
-                    recover("An unmanaged icon is behind the divider.", transientLayout:true); return
                 }
                 if !attempted.insert(id).inserted {
                     if left {
@@ -584,8 +672,9 @@ final class Manager: ObservableObject {
         activeMenu = true
         closePanel()
         let token = generation
-        Task {
+        schedule { [self] in
             defer { if generation == token { activeMenu = false } }
+            guard await waitForInput(token) else { return }
             let all = Item.bar()
             guard generation == token,
                   let item = all.first(where: { $0.id == id && $0.pid == original.pid && $0.key == key }),
@@ -606,6 +695,7 @@ final class Manager: ObservableObject {
                 message = "There is no room to show the icon."
             }
             guard generation == token, borrowed, folded else { return }
+            guard await waitForInput(token) else { return }
             let rows = Item.bar()
             guard let source = rows.first(where: { $0.id == id && $0.pid == original.pid && $0.key == key }) else { return }
             if let divider = rows.first(where: { $0.id == dividerID }) {
@@ -614,7 +704,6 @@ final class Manager: ObservableObject {
                    await settled(source, visible:false, token:token) != nil { return }
             }
             if generation == token {
-                skipped.insert(id)
                 retryAfter = ProcessInfo.processInfo.systemUptime + 3
                 message = "\(source.name) remains in the menu bar."
             }

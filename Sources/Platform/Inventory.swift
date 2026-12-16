@@ -2,6 +2,19 @@ import ZenCompatibility
 import AppKit
 import Policy
 
+// Check physical input as well as session state. Never suppress user events.
+func dragInputIsIdle() -> Bool {
+    let keys: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]
+    let modifiers = CGEventSource.flagsState(.combinedSessionState).intersection(keys)
+    let events: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged,
+                                 .otherMouseDragged, .scrollWheel, .keyDown]
+    let idle = events.map {
+        CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType:$0)
+    }.min() ?? 0
+    return canStartDrag(buttonsDown:NSEvent.pressedMouseButtons != 0,
+                        modifiersDown:!modifiers.isEmpty, idle:idle)
+}
+
 // Quartz changes cursor position when a synthetic mouse event enters the session.
 // Restore each sample before yielding, never the point from the start of a drag.
 private func postInPlace(_ events: [CGEvent]) {
@@ -11,8 +24,9 @@ private func postInPlace(_ events: [CGEvent]) {
     // A down/up pair shares one origin. The down event can be processed
     // asynchronously, so sampling between the two can capture the button.
     let origin = CGEvent(source:nil)?.location
+    let moved = CGEventSource.counterForEventType(.hidSystemState, eventType:.mouseMoved)
     for event in events { event.post(tap: .cgSessionEventTap) }
-    guard let origin else { return }
+    guard let origin, moved == CGEventSource.counterForEventType(.hidSystemState, eventType:.mouseMoved) else { return }
     CGWarpMouseCursorPosition(origin)
     // A late WindowServer event may race the warp. Only correct a location
     // that still matches our event, never an intervening user movement.
@@ -60,9 +74,9 @@ struct Item {
 // including a window number (Quartz field 51) for a button behind the notch.
 // Route the down event away from unrelated visible controls.
 func drag(_ source: Item, beside target: Item, left: Bool, dividerID: CGWindowID? = nil) async -> Bool {
-    let ownDivider = source.id == dividerID && source.pid == getpid() && !left && target.key != nil
+    let ownDivider = source.id == dividerID && source.pid == getpid() && target.key != nil && target.visible
     guard source.key != nil || ownDivider, source.id != target.id, ZenPermissions.live.isTrusted,
-          !CGEventSource.buttonState(.combinedSessionState, button: .left) else { return false }
+          abs(source.frame.midY - target.frame.midY) < 5, dragInputIsIdle() else { return false }
     let end = CGPoint(x: left ? target.frame.minX : target.frame.maxX, y: target.point.y)
     let es = CGEventSource(stateID: .privateState)
     func make(_ down: Bool) -> CGEvent? {
@@ -77,7 +91,17 @@ func drag(_ source: Item, beside target: Item, left: Bool, dividerID: CGWindowID
         }
         return e
     }
-    guard let press = make(true), let release = make(false) else { return false }
+    // Accessibility reads may have taken long enough for either window to
+    // move or disappear. Revalidate both ends without another AX round trip.
+    let current = Item.scan()
+    func unchanged(_ item: Item) -> Bool {
+        current.contains { $0.id == item.id && $0.pid == item.pid &&
+            $0.frame == item.frame && $0.visible == item.visible }
+    }
+    guard unchanged(source), unchanged(target),
+          let press = make(true), let release = make(false),
+          ZenPermissions.live.isTrusted, dragInputIsIdle() else { return false }
+    // Once down has been posted, always balance it with up.
     for event in [press, release] {
         event.setIntegerValueField(.eventSourceUserData,value:0x425A454E)
         postInPlace([event])

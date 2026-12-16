@@ -64,6 +64,7 @@ Left-click the status icon and confirm the hidden icon grid opens. Press Escape 
 | BZ-006 | Full | A returning app regains its hidden state | [Recovery](CoreTests/RecoveryTests.swift) |
 | BZ-007 | Full | Supported system modules are discovered independently | [System extras](CoreTests/SystemExtraTests.swift) |
 | BZ-008 | Full | A changed display layout settles without repeated unfolding | [Display changes](CoreTests/DisplayChangeTests.swift) |
+| BZ-009 | Full | Visible arrivals recover on resume without interrupting input | [Arrivals](CoreTests/ArrivalTests.swift) |
 
 ## 4. Run the cases
 
@@ -106,6 +107,14 @@ On a Mac with two distinguishable Control Center items already in the bar, compa
 ### BZ-008 · Display change
 
 Use an authorized test setup where a display transition is available. Never disconnect a user's display or put an active Mac to sleep for this test. Hide the checkmark. Record the original state, observe a switch between two display layouts and allow up to 15 seconds after the geometry settles. Verify the checkmark folds again, unrelated icons keep their state and hiding stays stable for ten seconds. Repeat after returning to the original layout. Record each direction. If no transition is available, mark this case BLOCKED.
+
+### BZ-009 · Visible arrivals on the wrong side
+
+Use an authorized disposable desktop with a visible menu bar. Start with a hidden checkmark and a visible diamond. Pause hiding, then Command-drag the diamond to the far left of the bar. Confirm it is left of the expanded divider using a read-only status-window inventory. If the position cannot be confirmed, record BLOCKED.
+
+1. Select **Resume Hiding** once. Hold Shift immediately and keep it down for three seconds. Confirm the diamond stays put while the key is held. Release only the test key. Stop if there is unexpected pointer or focus movement.
+2. Leave input idle for up to ten seconds. Confirm the diamond is visible, the checkmark is hidden and the action reads **Pause Hiding**. Check the actual icons as well as the settings. Watch for another ten seconds and fail on repeated moves, unexpected expansion or a second resume request.
+3. Repeat with the diamond relaunched while paused. Verify its position again before counting this trial. Record the before/after sides and recovery time. Restore both fixtures and the original pause state.
 
 ## 5. Clean up
 

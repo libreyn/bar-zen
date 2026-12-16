@@ -24,12 +24,19 @@ jobs:
       - name: Verify host OS and report toolchain
         run: |
           sw_vers
+          uname -m
+          test "$(uname -m)" = arm64
           swift --version
           test "$(sw_vers -productVersion | cut -d. -f1)" = "${{ matrix.major }}"
           echo "ZEN_SNAPSHOT_OUTPUT=$RUNNER_TEMP/ZenSnapshots" >> "$GITHUB_ENV"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Require reviewed settings references
+        run: |
+          if [ "${{ matrix.major }}" != 15 ]; then
+            test -d "Tests/References/macos-${{ matrix.major }}"
+          fi
       - name: Check the locked package, app metadata, icons and English text
         run: |
           swift package resolve
@@ -44,7 +51,21 @@ jobs:
       - run: python3 -B Tests/test_delivery.py
       - run: swift test
       - run: swift test -c release
-      - run: ./build.sh
+      - name: Build and verify the native app and disk image
+        run: |
+          ./build.sh
+          cd dist
+          arch=$(uname -m)
+          app=BarZen.app/Contents
+          exe="$app/MacOS/BarZen"
+          lipo "$exe" -verify_arch "$arch"
+          minimum=$(plutil -extract LSMinimumSystemVersion raw "$app/Info.plist")
+          target=$(xcrun vtool -arch "$arch" -show-build "$exe" | awk '$1 == "minos" { print $2 }')
+          echo "$arch deployment target $target, minimum system $minimum"
+          test -n "$target"
+          test "$(printf '%s\n' "$minimum" "$target" | sort -V | head -n 1)" = "$target"
+          version=$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")
+          LC_ALL=C shasum -a 256 -c "BarZen-$version-$arch.dmg.sha256"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: BarZen-dev-${{ matrix.runner }}

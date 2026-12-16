@@ -1,5 +1,6 @@
 {
   "product": "BarZen",
+  "module": "BarModule",
   "repository": "thezensuite/bar-zen",
   "bundleID": "com.thezensuite.BarZen",
   "sparkleSigningAccount": "io.github.chanjeon-dev.BarZen",

@@ -4,7 +4,7 @@ import XCTest
 import ZenSnapshots
 import ZenSystem
 import ZenUI
-@testable import BarZen
+@testable import BarModule
 
 final class SettingsTests: XCTestCase {
     @MainActor func testMenuPolicyPreservesRecoveryAndRejectsUnknownSystems() {
@@ -35,6 +35,67 @@ final class SettingsTests: XCTestCase {
             model.emergencyAvailable = true
             model.trusted = false
             XCTAssertFalse(model.canManage)
+        }
+    }
+
+    @MainActor func testUnsupportedCallbacksCannotChangeSavedLayout() throws {
+        let domain = "BarZenTests." + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { preferences.removePersistentDomain(forName: domain) }
+        let savedOrder = ["first", "second"]
+        let savedHidden = ["first": "First"]
+        preferences.set(savedOrder, forKey: "order")
+        preferences.set(savedHidden, forKey: "hidden")
+        preferences.set(false, forKey: "paused")
+        let services = ZenServices(previewLogin: .off, trusted: true, updates: .unavailable)
+        let model = Manager(preview: services, os: ZenOSVersion(27), defaults: preferences)
+        let first = Tile(id: "first", name: "First", icon: NSImage(size: NSSize(width: 16, height: 16)), keys: [1])
+        model.tiles = [first, Tile(id: "second", name: "Second", icon: first.icon, keys: [2])]
+        model.order = savedOrder
+        model.hidden = savedHidden
+
+        // Even a callback outside the visible UI must respect the OS policy.
+        var completions = 0
+        model.reorder("first", "second")
+        model.toggle(first)
+        model.placeTile(first, hidden: false, onto: "second")
+        model.recover { completions += 1 }
+        model.screenChanged()
+
+        XCTAssertEqual(completions, 1)
+        XCTAssertFalse(model.busy)
+        XCTAssertFalse(model.paused)
+        XCTAssertEqual(model.generation, 0)
+        XCTAssertEqual(model.order, savedOrder)
+        XCTAssertEqual(model.hidden, savedHidden)
+        XCTAssertEqual(preferences.stringArray(forKey: "order"), savedOrder)
+        XCTAssertEqual(preferences.dictionary(forKey: "hidden") as? [String: String], savedHidden)
+        XCTAssertEqual(preferences.object(forKey: "paused") as? Bool, false)
+    }
+
+    @MainActor func testSystemFooterRespondsToSavedIconsOnlyOnSupportedSystems() throws {
+        // A single action in the footer can fall below the full-window comparison threshold.
+        for major in [26, 27] {
+            let services = ZenServices(previewLogin: .off, trusted: true, updates: .automatic)
+            let model = Manager(preview: services, os: ZenOSVersion(major))
+            let footer = BarSettings(model: model, initial: .system)
+                .frame(width: ZenMetrics.settingsWidth, height: ZenMetrics.footerHeight, alignment: .bottom)
+                .clipped()
+            for dark in [false, true] {
+                model.hidden = [:]
+                let empty = try ZenSnapshot.render(footer, dark: dark)
+                model.hidden = ["saved": "Saved icon"]
+                let saved = try ZenSnapshot.render(footer, dark: dark)
+                if major == 27 {
+                    try ZenSnapshot.compare(saved, to: empty)
+                } else {
+                    XCTAssertThrowsError(try ZenSnapshot.compare(saved, to: empty)) { error in
+                        guard case ZenSnapshot.Failure.mismatch = error else {
+                            return XCTFail("Expected the hiding action to appear, got \(error)")
+                        }
+                    }
+                }
+            }
         }
     }
 
