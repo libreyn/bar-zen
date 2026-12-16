@@ -9,9 +9,15 @@ Move selected menu bar apps into a compact panel and open their own menus from t
 
 [Latest release and downloads](https://github.com/thezensuite/bar-zen/releases/latest)
 
-**Previous bundle ID**
+**Upgrading from v0.6.1 or earlier?** Quit BarZen and install the latest notarized DMG manually once. The new bundle ID uses a separate signed update feed. Check Accessibility and login settings after launch.
+
+<details>
+<summary>Last release with the previous bundle ID</summary>
+
 
 [Download BarZen 0.6.1 for Apple silicon](https://github.com/thezensuite/bar-zen/releases/download/v0.6.1/BarZen-0.6.1-arm64.dmg) · [SHA-256 checksum](https://github.com/thezensuite/bar-zen/releases/download/v0.6.1/BarZen-0.6.1-arm64.dmg.sha256) · [All releases](https://github.com/thezensuite/bar-zen/releases)
+
+</details>
 
 1. Open the DMG, drag BarZen into Applications, then launch it from Applications. Quit any previous version before replacing it.
 2. Releases through v0.6.1 are ad hoc signed and have no Apple notarization. If macOS blocks an older release, verify the download and use **System Settings → Privacy & Security → Open Anyway** if you trust the app.
@@ -24,7 +30,7 @@ Adjust icon size in **Layout**. Open **System** for login, Accessibility and upd
 
 ## Updates
 
-Install the latest DMG manually if upgrading from a version before 0.4.0. Starting with 0.4.0, [Sparkle](https://sparkle-project.org/) checks GitHub Releases daily and downloads verified updates for installation when you quit. You may also be prompted to restart. Use **Auto Update** to disable scheduled checks and downloads, or **Check Now** to check manually. An update can still require renewing Accessibility access.
+After the one-time manual upgrade, [Sparkle](https://sparkle-project.org/) checks GitHub Releases daily and downloads verified updates for installation when you quit. You may also be prompted to restart. Use **Auto Update** to disable scheduled checks and downloads, or **Check Now** to check manually. An update can still require renewing Accessibility access.
 
 ## Build from source
 
