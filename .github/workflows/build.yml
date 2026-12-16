@@ -1,5 +1,13 @@
 name: macOS
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      sign_only:
+        description: Sign and verify main without publishing
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -19,7 +27,7 @@ jobs:
           swift --version
           test "$(sw_vers -productVersion | cut -d. -f1)" = "${{ matrix.major }}"
           echo "ZEN_SNAPSHOT_OUTPUT=$RUNNER_TEMP/ZenSnapshots" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Check the locked package, app metadata, icons and English text
@@ -33,19 +41,32 @@ jobs:
           swiftc -typecheck Tests/Live/StatusItem.swift
       - name: Test release automation without publishing
         run: python3 -B Tests/test_release.py
+      - run: python3 -B Tests/test_delivery.py
       - run: swift test
       - run: swift test -c release
       - run: ./build.sh
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: BarZen-dev-${{ matrix.runner }}
           path: dist/*.dmg*
           if-no-files-found: error
       - name: Save synthetic UI renders for review
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: settings-${{ matrix.runner }}
           path: ${{ runner.temp }}/ZenSnapshots/
           if-no-files-found: error
           retention-days: 7
+
+  deliver:
+    needs: test
+    if: >-
+      github.repository == 'thezensuite/bar-zen' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'push' && vars.ZEN_AUTO_RELEASE == 'true') ||
+       (github.event_name == 'workflow_dispatch' && inputs.sign_only))
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      sign_only: ${{ github.event_name == 'workflow_dispatch' && inputs.sign_only }}
