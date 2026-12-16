@@ -3,7 +3,7 @@
 <plist version="1.0"><dict>
 <key>NSHumanReadableCopyright</key><string>Copyright (c) 2026 Chan Mok Jeon · GPL-3.0-only</string>
 <key>CFBundleName</key><string>BarZen</string>
-<key>CFBundleIdentifier</key><string>io.github.chanjeon-dev.BarZen</string>
+<key>CFBundleIdentifier</key><string>com.thezensuite.BarZen</string>
 <key>CFBundleExecutable</key><string>BarZen</string>
 <key>CFBundleIconFile</key><string>AppIcon.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
@@ -11,7 +11,7 @@
 <key>CFBundleVersion</key><string>16</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>en</string></array>
-<key>SUFeedURL</key><string>https://github.com/libreyn/bar-zen/releases/latest/download/appcast.xml</string>
+<key>SUFeedURL</key><string>https://github.com/thezensuite/bar-zen/releases/latest/download/appcast.xml</string>
 <key>SUPublicEDKey</key><string>2rThnlCWtK4Ent0x4RZE/Ublykv4HfQumresUfw6jkU=</string>
 <key>SUEnableAutomaticChecks</key><true/>
 <key>SUAutomaticallyUpdate</key><true/>

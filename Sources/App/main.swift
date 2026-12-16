@@ -172,6 +172,15 @@ if let bundle = Bundle.main.bundleIdentifier,
     running.activate(options: [])
     exit(0)
 }
+if Bundle.main.bundleIdentifier == BundleMigration.current {
+    // Do not start two sets of hotkeys or two writers during a manual upgrade.
+    if NSRunningApplication.runningApplications(withBundleIdentifier: BundleMigration.previous)
+        .contains(where: { !$0.isTerminated }) {
+        NSLog("Quit the earlier version of BarZen before opening this version.")
+        exit(1)
+    }
+    BundleMigration.run()
+}
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let controller = Controller()

@@ -7,7 +7,7 @@ Move selected menu bar apps into a compact panel and open their own menus from t
 
 ## Download and install
 
-[Download BarZen 0.6.1 for Apple silicon](https://github.com/libreyn/bar-zen/releases/download/v0.6.1/BarZen-0.6.1-arm64.dmg) · [SHA-256 checksum](https://github.com/libreyn/bar-zen/releases/download/v0.6.1/BarZen-0.6.1-arm64.dmg.sha256) · [All releases](https://github.com/libreyn/bar-zen/releases)
+[Download BarZen 0.6.1 for Apple silicon](https://github.com/thezensuite/bar-zen/releases/download/v0.6.1/BarZen-0.6.1-arm64.dmg) · [SHA-256 checksum](https://github.com/thezensuite/bar-zen/releases/download/v0.6.1/BarZen-0.6.1-arm64.dmg.sha256) · [All releases](https://github.com/thezensuite/bar-zen/releases)
 
 1. Open the DMG, drag BarZen into Applications, then launch it from Applications. Quit any previous version before replacing it.
 2. This build is ad hoc signed and has no Apple notarization. If macOS blocks it, verify the download and use **System Settings → Privacy & Security → Open Anyway** if you trust the app.
@@ -27,7 +27,7 @@ Install the latest DMG manually if upgrading from a version before 0.4.0. Starti
 With Xcode 15.4 or newer installed, run the following commands. The app and disk image in `dist/` target the build machine’s architecture. Set `SIGN_IDENTITY` to use your own signing identity.
 
 ```sh
-git clone https://github.com/libreyn/bar-zen.git
+git clone https://github.com/thezensuite/bar-zen.git
 cd bar-zen
 swift test
 ./build.sh
@@ -45,9 +45,15 @@ Forks must replace the feed URL, download base, bundle ID and public key before 
 
 Left-click opens the hidden icon grid. Right-click or Control-click opens the menu. Press ⌘, from the panel or choose **Settings…**. Each settings session starts on **Layout** and ends with **System**. Press Escape to dismiss the panel without selecting anything.
 
-The app pins [ZenKit](https://github.com/libreyn/zen-kit) in Swift Package Manager. Follow the [design conventions](https://github.com/libreyn/zen-kit/blob/0.2.0/DESIGN.md) for shared controls and icon exports. Product behavior stays in this repository. See [ZenApp.json](ZenApp.json) and [the light and dark settings snapshots](Tests/References).
+The app pins [ZenKit](https://github.com/thezensuite/zen-kit) in Swift Package Manager. Follow the [design conventions](https://github.com/thezensuite/zen-kit/blob/0.2.0/DESIGN.md) for shared controls and icon exports. Product behavior stays in this repository. See [ZenApp.json](ZenApp.json) and [the light and dark settings snapshots](Tests/References).
 
-Run `swift test` for the logic and offscreen UI tests. CI runs on macOS 15, 26 and 27. Each host renders synthetic views and compares its reviewed [reference set](https://github.com/libreyn/zen-kit/blob/0.2.0/DESIGN.md#compatibility) when present. Run `python3 -B .build/checkouts/zen-kit/Tools/verify_app.py` after resolving dependencies to check metadata, the icon master and tracked text. [Device E2E](Tests/E2E.md) is separate.
+Run `swift test` for the logic and offscreen UI tests. CI runs on macOS 15, 26 and 27. Each host renders synthetic views and compares its reviewed [reference set](https://github.com/thezensuite/zen-kit/blob/0.2.0/DESIGN.md#compatibility) when present. Run `python3 -B Tests/verify_app.py` after resolving dependencies to check metadata, the icon master and tracked text. [Device E2E](Tests/E2E.md) is separate.
+
+### Bundle migration
+
+This source uses `com.thezensuite.BarZen`. Quit the previous app before testing a replacement. The first launch imports missing preferences once and leaves the original domain intact. Check Accessibility and launch at login again in System Settings. macOS may require fresh approval.
+
+The signed appcast for the last public release identifies the previous bundle. Its automatic updates cannot deliver this bundle directly. Keep the existing key in Keychain. Only its account name goes in `ZenApp.json` as `sparkleSigningAccount`. A rehearsal can sign a candidate for the new ID. Publication checks the previous tag and stops on an identity change until a separate upgrade path preserves the signed feed for older installations.
 
 ### Release automation
 
@@ -86,8 +92,8 @@ The divider belongs to BarZen and disappears if the process exits. After an unex
 
 Starting with v0.6.1, BarZen is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). Earlier releases through v0.6.0 retain their MIT terms. The [notices](NOTICE) preserve the original copyright and permission notice.
 
-For the corresponding source, open the [release for your version](https://github.com/libreyn/bar-zen/releases) and download **Source code (zip)** or **Source code (tar.gz)**. The app includes the license and notices for BarZen, ZenKit and Sparkle in `Contents/Resources`.
+For the corresponding source, open the [release for your version](https://github.com/thezensuite/bar-zen/releases) and download **Source code (zip)** or **Source code (tar.gz)**. The app includes the license and notices for BarZen, ZenKit and Sparkle in `Contents/Resources`.
 
 ---
 
-Made by [Libreyn](https://github.com/libreyn) · *Software should be as free as rain.*
+Part of [Zen Suite](https://github.com/thezensuite).

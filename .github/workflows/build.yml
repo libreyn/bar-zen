@@ -31,7 +31,7 @@ jobs:
         run: |
           swift package resolve
           git diff --exit-code -- Package.resolved
-          python3 -B .build/checkouts/zen-kit/Tools/verify_app.py
+          python3 -B Tests/verify_app.py
       - name: Check live test tools without driving the desktop
         run: |
           for script in Tests/Live/*.sh; do bash -n "$script"; done

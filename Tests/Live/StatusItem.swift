@@ -40,7 +40,7 @@ if neighbor || CommandLine.arguments.contains("--fixture") {
     exit(0)
 }
 
-let bundleID = "io.github.chanjeon-dev.BarZen"
+let bundleID = "com.thezensuite.BarZen"
 let baseline = StatusWindow.scan()
 guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier:bundleID).first?.processIdentifier,
       let divider = baseline.filter({ $0.pid == pid && $0.frame.width > 500 }).max(by: { $0.id < $1.id })
