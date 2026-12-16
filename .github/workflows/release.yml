@@ -1,6 +1,21 @@
 name: Verified release
 on:
   workflow_call:
+    secrets:
+      APPLE_P12_BASE64:
+        required: true
+      APPLE_P12_PASSWORD:
+        required: true
+      APPLE_TEAM_ID:
+        required: true
+      ASC_KEY_BASE64:
+        required: true
+      ASC_KEY_ID:
+        required: true
+      ASC_ISSUER_ID:
+        required: true
+      SPARKLE_PRIVATE_KEY:
+        required: true
     inputs:
       sign_only:
         type: boolean
@@ -75,6 +90,9 @@ jobs:
           python3 -B ci/delivery.py inspect
           swiftc ci/verify.swift -o "$RUNNER_TEMP/verify"
           cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o DeveloperIDG2CA.cer \
+            https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          echo 'f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a  DeveloperIDG2CA.cer' | shasum -a 256 -c -
           curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o sparkle.zip \
             https://github.com/sparkle-project/Sparkle/releases/download/2.11.0/Sparkle-for-Swift-Package-Manager.zip
           echo 'f5328479d1cc4474e22ee872b4bba05f1db736490aedf9edfa50cf07f98a6c15  sparkle.zip' | shasum -a 256 -c -

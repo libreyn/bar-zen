@@ -124,7 +124,17 @@ class DeliveryTests(unittest.TestCase):
         signing, publish = rest.split("\n  publish:\n")
         self.assertIn("environment: release", signing)
         self.assertNotIn("contents: write", prepare + signing)
-        self.assertNotIn("secrets.", prepare + publish + caller)
+        unprivileged, delivery = caller.split("\n  deliver:\n")
+        self.assertNotIn("secrets.", prepare + publish + unprivileged)
+        self.assertNotIn("environment: release", prepare + publish + caller)
+        keys = {"APPLE_P12_BASE64", "APPLE_P12_PASSWORD", "APPLE_TEAM_ID",
+                "ASC_KEY_BASE64", "ASC_KEY_ID", "ASC_ISSUER_ID", "SPARKLE_PRIVATE_KEY"}
+        passed = delivery.split("    secrets:\n")[1].split("    with:\n")[0]
+        expected = {key + ": ${{ secrets." + key + " }}" for key in keys}
+        self.assertEqual({line.strip() for line in passed.splitlines()}, expected)
+        self.assertEqual({line.strip() for line in signing.splitlines() if "secrets." in line}, expected)
+        declared = prepare.split("    secrets:\n")[1].split("    inputs:\n")[0]
+        self.assertEqual(set(declared.split("        required: true\n")), {""} | {"      " + k + ":\n" for k in keys})
         self.assertIn("github.event_name == 'push'", publish)
         self.assertIn("vars.ZEN_AUTO_RELEASE == 'true'", publish)
         self.assertIn(r.REPO, caller)
