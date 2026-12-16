@@ -21,10 +21,14 @@ public enum Step: Equatable {
 
 // Only fold after a fresh scan proves every item on the left belongs there.
 public func plan(_ slots: [Slot], hiding: Set<String>) -> Step {
+    // Moving the nearest item to the front of the visible group preserves
+    // launch order. Verify the entire hidden side before moving anything.
+    var reveal: UInt32?
     for item in slots where item.left {
         guard let key = item.owner else { return .stop }
-        if !hiding.contains(key) { return .move(item.id, left: false) }
+        if !hiding.contains(key) { reveal = item.id }
     }
+    if let reveal { return .move(reveal, left:false) }
     for item in slots where !item.left {
         if let key = item.owner, hiding.contains(key) { return .move(item.id, left: true) }
     }
@@ -125,9 +129,11 @@ public struct LayoutRecovery {
         waiting = remaining > 0
     }
 
-    public mutating func ready(_ slots: [Slot]?, hiding: Set<String>) -> Bool {
+    public mutating func ready(_ slots: [Slot]?, hiding: Set<String>, repairable: Set<UInt32> = []) -> Bool {
         guard waiting, let slots, !slots.isEmpty,
-              slots.allSatisfy({ !$0.left || $0.owner.map(hiding.contains) == true })
+              slots.allSatisfy({ slot in
+                  !slot.left || slot.owner.map { hiding.contains($0) || repairable.contains(slot.id) } == true
+              })
         else {
             previous = nil
             return false
@@ -157,17 +163,70 @@ public func isAttachedToDivider(_ item: CGRect, divider: CGRect, row: [CGRect]) 
     return abs(edge - divider.minX) <= 1
 }
 
+public struct Arrival {
+    public let id: UInt32
+    public let frame: CGRect
+    public let visible: Bool
+    public let eligible: Bool
+
+    public init(_ id: UInt32, frame: CGRect, visible: Bool, eligible: Bool) {
+        self.id = id
+        self.frame = frame
+        self.visible = visible
+        self.eligible = eligible
+    }
+
+    public func attached(to divider: CGRect, in left: [Arrival]) -> Bool {
+        guard !left.contains(where: { other in
+            other.id != id && other.frame.intersection(frame).width > 1
+        }) else { return false }
+        return isAttachedToDivider(frame, divider:divider, row:left.map(\.frame))
+    }
+}
+
+public enum ArrivalRepair: Equatable {
+    case shiftDivider(before: UInt32)
+    case reveal
+}
 
 // A launch can register the status window before the app is processing
 // mouse events. Retry on a fresh scan and bound retries per window.
 public struct ArrivalCheck {
     private var attempts = [UInt32:Int]()
+    private var shifted = false
     public init() {}
 
+    // Input is the sorted hidden side, including ineligible neighbors.
+    // At startup one move of our own divider can free a whole visible run.
+    // If macOS ignores it, rescan and try the individual window instead.
+    public mutating func repair(_ id: UInt32, folded: Bool, divider: CGRect,
+                                left: [Arrival]) -> ArrivalRepair? {
+        guard let item = left.first(where: { $0.id == id }), item.eligible,
+              item.visible != folded else { return nil }
+        guard item.attached(to:divider, in:left) else { return nil }
+        if !folded, !shifted, left.last?.id == id {
+            let run = left.reversed().prefix { $0.visible && $0.eligible }
+            if let first = run.last, first.attached(to:divider, in:left) {
+                shifted = true
+                return .shiftDivider(before:first.id)
+            }
+        }
+        return reserveAttempt(id) ? .reveal : nil
+    }
+
     public mutating func canReveal(_ id: UInt32, frame: CGRect, divider: CGRect, row: [CGRect]) -> Bool {
-        guard attempts[id, default:0] < 3,
-              isAttachedToDivider(frame, divider:divider, row:row) else { return false }
+        isAttachedToDivider(frame, divider:divider, row:row) && reserveAttempt(id)
+    }
+
+    public func exhausted(_ id: UInt32) -> Bool { attempts[id, default:0] >= 3 }
+
+    private mutating func reserveAttempt(_ id: UInt32) -> Bool {
+        guard !exhausted(id) else { return false }
         attempts[id, default:0] += 1
         return true
     }
+}
+
+public func canStartDrag(buttonsDown: Bool, modifiersDown: Bool, idle: TimeInterval) -> Bool {
+    !buttonsDown && !modifiersDown && idle >= 0.2
 }
