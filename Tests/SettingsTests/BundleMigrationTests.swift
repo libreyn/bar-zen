@@ -1,5 +1,5 @@
 import XCTest
-@testable import BarZen
+@testable import BarModule
 
 final class BundleMigrationTests: XCTestCase {
     func testImportIsScopedAndDoesNotUndoUserChanges() throws {

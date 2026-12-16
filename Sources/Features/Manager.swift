@@ -26,7 +26,7 @@ enum Scale: Int, CaseIterable {
 @MainActor
 final class Manager: ObservableObject {
     let services: ZenServices
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     lazy var button = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     lazy var divider = NSStatusBar.system.statusItem(withLength: 1)
     @Published var tiles = [Tile]()
@@ -71,10 +71,11 @@ final class Manager: ObservableObject {
     var showsHidingControls: Bool { supported && (!hidden.isEmpty || customLayout) }
     var canManage: Bool { menuAccess == .available && emergencyAvailable }
 
-    init(preview: ZenServices? = nil, os: ZenOSVersion = .current, defaults: UserDefaults = .standard) {
+    init(preview: ZenServices? = nil, os: ZenOSVersion = .current,
+         services live: ZenServices? = nil, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.os = os
-        let services = preview ?? ZenServices()
+        let services = preview ?? live ?? ZenServices()
         self.services = services
         trusted = services.trusted
         if preview != nil {
@@ -96,12 +97,42 @@ final class Manager: ObservableObject {
         // AppKit saves the divider's last folded position. On a fresh launch
         // it may put unrelated items on the hidden side before the first scan.
         // Keep the user's button position, reset only the internal divider.
-        defaults.removeObject(forKey:"NSStatusItem Preferred Position Boundary")
-        defaults.register(defaults: ["NSStatusItem Preferred Position BarZen": 240,
+        UserDefaults.standard.removeObject(forKey:"NSStatusItem Preferred Position Boundary")
+        UserDefaults.standard.register(defaults: ["NSStatusItem Preferred Position BarZen": 240,
                                      "NSStatusItem Preferred Position Boundary": 10000])
         button.autosaveName = "BarZen"
         divider.autosaveName = "Boundary"
         divider.button?.isEnabled = false
+    }
+
+    private var pending: [UUID: Task<Void, Never>] = [:]
+
+    private func schedule(_ operation: @escaping @MainActor () async -> Void) {
+        let key = UUID()
+        pending[key] = Task { [weak self] in
+            await operation()
+            self?.pending[key] = nil
+        }
+    }
+
+    /// Let an in-flight drag finish before recovering the original positions.
+    /// Keep the divider alive until all asynchronous work has completed.
+    func shutdown() async {
+        generation += 1
+        for job in Array(pending.values) { await job.value }
+        if supported {
+            let wasPaused = paused
+            if !origins.isEmpty && ZenPermissions.live.isTrusted {
+                await withCheckedContinuation { continuation in
+                    recover { continuation.resume() }
+                }
+                defaults.set(wasPaused, forKey: "paused")
+            }
+            expand()
+            defaults.set(false, forKey: "unclean")
+            NSStatusBar.system.removeStatusItem(divider)
+        }
+        NSStatusBar.system.removeStatusItem(button)
     }
 
     func refresh() {
@@ -165,7 +196,7 @@ final class Manager: ObservableObject {
             skipped.removeAll()
             message = nil
             let token = generation
-            Task {
+            schedule { [self] in
                 await sortVisible(token)
                 if token == generation { busy = false; refresh() }
             }
@@ -179,7 +210,7 @@ final class Manager: ObservableObject {
         busy = true
         activeMenu = false
         // Wait for the display and status windows to settle after wake/hotplug.
-        Task {
+        schedule { [self] in
             try? await Task.sleep(for:.milliseconds(1400))
             guard token == generation else { return }
             busy = false
@@ -279,7 +310,7 @@ final class Manager: ObservableObject {
         guard !origins.isEmpty, ZenPermissions.live.isTrusted else { finished?(); return }
         busy = true
         let token = generation
-        Task {
+        schedule { [self] in
             defer { finished?() }
             try? await Task.sleep(for:.milliseconds(320))
             for entry in origins.reversed() {
@@ -385,7 +416,7 @@ final class Manager: ObservableObject {
         // A new icon or a display notification shouldn't briefly reveal all
         // hidden apps. Reconcile in place unless the user edited the layout.
         if !keepFolded || !folded { expand() }
-        Task {
+        schedule { [self] in
             await arrange(token)
             if token == generation { await sortVisible(token) }
             guard token == generation else { return }
@@ -587,7 +618,7 @@ final class Manager: ObservableObject {
         activeMenu = true
         closePanel()
         let token = generation
-        Task {
+        schedule { [self] in
             defer { if generation == token { activeMenu = false } }
             let all = Item.bar()
             guard generation == token,
