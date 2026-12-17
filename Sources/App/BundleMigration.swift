@@ -33,6 +33,17 @@ enum BundleMigration {
         defaults.setPersistentDomain(existing.merging(result) { current, _ in current }, forName: target)
     }
 
+    // Keep both persisted keys, but present only one tile for an imported pair
+    // until both versions are actually running.
+    static func dormantAliases(hidden: [String: String], live: Set<String>) -> [String: String] {
+        var result = [String: String]()
+        for (old, new) in aliases where hidden[old] == hidden[new] {
+            if !live.contains(old) { result[old] = new }
+            else if !live.contains(new) { result[new] = old }
+        }
+        return result
+    }
+
     // Users can update the three utilities independently.
     private static let aliases = [
         "io.github.chanjeon-dev.AltTabZen": "com.thezensuite.AltTabZen",

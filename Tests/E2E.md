@@ -65,6 +65,9 @@ Left-click the status icon and confirm the hidden icon grid opens. Press Escape 
 | BZ-007 | Full | Supported system modules are discovered independently | [System extras](CoreTests/SystemExtraTests.swift) |
 | BZ-008 | Full | A changed display layout settles without repeated unfolding | [Display changes](CoreTests/DisplayChangeTests.swift) |
 | BZ-009 | Full | Visible arrivals recover on resume without interrupting input | [Arrivals](CoreTests/ArrivalTests.swift) |
+| BZ-010 | Full | Retry an individual failed move or menu | [Feedback](SettingsTests/LayoutRecoveryTests.swift), [Displays](CoreTests/BarDisplayTests.swift) |
+| BZ-011 | Full | Restore a verified layout after relaunch | [Saved layout](SettingsTests/LayoutRecoveryTests.swift) |
+| BZ-012 | Full | Recover after permission loss or shortcut conflict | [Pause](SettingsTests/LayoutRecoveryTests.swift) |
 
 ## 4. Run the cases
 
@@ -94,7 +97,7 @@ Use a private desktop where exposing the full bar is safe. Hide the checkmark. P
 
 ### BZ-005 · Order and individual selection
 
-Use a disposable profile for drag tests because dragging can persist a custom order. Hide the checkmark and diamond. Drag one hidden tile onto its neighbor. Close and reopen the panel. The new relative order must persist. Open each tile and verify it shows its own menu, **BarZen test menu** or **BarZen neighbor menu**. Dismiss with Escape. Restore just the diamond. The checkmark must remain hidden. Return both fixtures to their starting positions and close the neighbor.
+Use a disposable profile for drag tests because dragging can persist a custom order. Hide the checkmark and diamond. Drag one hidden tile onto its neighbor. Close and reopen the panel. The new relative order must persist. With a saved custom order, launch an extra visible fixture before editing the hidden group. Verify it retains its position and is not appended to the saved order. Open each tile and verify it shows its own menu, **BarZen test menu** or **BarZen neighbor menu**. Dismiss with Escape. Restore just the diamond. The checkmark must remain hidden. Return both fixtures to their starting positions and close the neighbor.
 
 ### BZ-006 · A hidden app quits and returns
 
@@ -115,6 +118,24 @@ Use an authorized disposable desktop with a visible menu bar. Start with a hidde
 1. Select **Resume Hiding** once. Hold Shift immediately and keep it down for three seconds. Confirm the diamond stays put while the key is held. Release only the test key. Stop if there is unexpected pointer or focus movement.
 2. Leave input idle for up to ten seconds. Confirm the diamond is visible, the checkmark is hidden and the action reads **Pause Hiding**. Check the actual icons as well as the settings. Watch for another ten seconds and fail on repeated moves, unexpected expansion or a second resume request.
 3. Repeat with the diamond relaunched while paused. Verify its position again before counting this trial. Record the before/after sides and recovery time. Restore both fixtures and the original pause state.
+
+### BZ-010 · Retry without disturbing other icons
+
+Use an isolated test account with both probes and a reproducible refused move. Hide both probes. Allow 15 seconds. Verify **Still visible** identifies the refused probe, while the other stays folded. Expand the issue list in Layout if necessary. Choose **Retry** for that probe only. Confirm one new attempt, no exposure of the other probe and either a cleared warning on success or a persistent, actionable warning. Observe for ten seconds without further retries. Restore both.
+
+Separately, use a narrow or notched test display where the borrowed checkmark cannot fit beside BarZen. Open its tile. Verify no other menu opens, and look for **Not enough space** in the panel. Make room on the test bar and select **Try Again**. Verify **BarZen test menu** opens once. Dismiss and restore the checkmark. Record each unavailable failure condition as BLOCKED.
+
+### BZ-011 · Restore a verified layout
+
+On a disposable profile, hide the checkmark, leave the diamond visible and verify all running managed apps are correctly placed. Keep one unrelated saved app offline from launch and confirm its slot survives restoration. Reopen Layout after ten seconds. Choose **Pause Hiding**, swap the hidden selections and change icon size. Relaunch the same build. Confirm the edits persist and hiding stays paused. Cancel **Restore Last Working Layout…** once and check nothing changes. Confirm it next time. Only the original selections and order should return. Resume once and confirm the actual bar matches within 15 seconds. Restore both probes and size.
+
+Repeat BZ-008 with the diamond visible. After returning, pause and check its relative position if the neighbor is still identifiable. For an authorized upgrade run, begin with a preconfigured older build and verify the same selections and pause state after the upgrade. Check for duplicate tiles when only one version of a migrated utility is running. Record upgrade and display coverage separately.
+
+### BZ-012 · Permission loss and shortcut conflict
+
+Only change permissions with explicit authorization on an isolated Mac. With the checkmark hidden, revoke Accessibility for BarZen during the BZ-008 settling interval. Return to Layout immediately. Within five seconds confirm hiding pauses, the divider expands, edits and resume are blocked and selections persist. Restore access. Wait ten seconds, confirm no automatic folding, then resume once and verify placement. Repeat with Layout closed until the next timer tick. Restore the checkmark and initial permission state.
+
+On a test account with a known conflict for Control-Option-Command-H, launch BarZen. Check that hiding stays paused. Release the test shortcut and click **Retry**. Verify **Resume Hiding** becomes available and hiding stays paused until selected. Restore the original shortcut configuration. Mark each unavailable setup BLOCKED.
 
 ## 5. Clean up
 

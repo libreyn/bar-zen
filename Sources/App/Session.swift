@@ -32,20 +32,12 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
         model.closePanel = { [weak self] in self?.dismiss() }
         ZenStatusMenu.configure(model.button, product: "BarZen", fallback: "menubar.rectangle",
                                 target: self, action: #selector(toggle))
-        if model.supported {
-            handler = ZenHotKeyHandler(signature: 0x425A454E) { [weak self] id in
-                guard id == 1 else { return }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.active else { return }
-                    self.model.recover()
-                }
-            }
+        model.showFailure = { [weak self] in
+            guard let self, self.active, !self.model.editing, dragInputIsIdle() else { return }
+            self.present()
         }
-        if handler != nil {
-            hotkey = ZenShortcut(keyCode: kVK_ANSI_H, modifiers: UInt32(controlKey | optionKey | cmdKey),
-                                 signature: 0x425A454E)
-        }
-        model.emergencyAvailable = hotkey != nil
+        model.retryShortcut = { [weak self] in self?.registerRecoveryShortcut() }
+        registerRecoveryShortcut()
         escape = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
             if self?.panel.isKeyWindow == true && ZenStatusMenu.isSettingsShortcut(event) {
                 self?.openSettings()
@@ -75,6 +67,25 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
             model.defaults.set(true,forKey:"welcomed")
             present()
         }
+    }
+
+    private func registerRecoveryShortcut() {
+        guard active, model.supported, hotkey == nil else { return }
+        if handler == nil {
+            handler = ZenHotKeyHandler(signature: 0x425A454E) { [weak self] id in
+                guard id == 1 else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.active else { return }
+                    self.model.recover()
+                }
+            }
+        }
+        if handler != nil {
+            hotkey = ZenShortcut(keyCode: kVK_ANSI_H, modifiers: UInt32(controlKey | optionKey | cmdKey),
+                                 signature: 0x425A454E)
+        }
+        model.emergencyAvailable = hotkey != nil
+        if hotkey == nil { model.recover() }
     }
 
     @objc func screenChange() {
@@ -111,11 +122,11 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
             dismiss()
             let menu = NSMenu()
             if model.showsHidingControls {
-                let action = menu.addItem(withTitle: model.paused ? "Resume Hiding" : "Show All and Pause",
+                let action = menu.addItem(withTitle: model.paused ? "Resume Hiding" : "Pause Hiding",
                                           action: #selector(toggleHiding), keyEquivalent: "")
                 action.target = self
                 menu.autoenablesItems = false
-                action.isEnabled = !model.paused || (model.canManage && !model.busy)
+                action.isEnabled = !model.paused || (model.canManage && !model.busy && !model.activeMenu)
             }
             ZenStatusMenu.append(to: menu, product: "BarZen", target: self, settings: #selector(openSettings),
                                  includeQuit: context.standalone)
