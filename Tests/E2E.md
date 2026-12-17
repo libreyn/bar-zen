@@ -97,7 +97,7 @@ Use a private desktop where exposing the full bar is safe. Hide the checkmark. P
 
 ### BZ-005 · Order and individual selection
 
-Use a disposable profile for drag tests because dragging can persist a custom order. Hide the checkmark and diamond. Drag one hidden tile onto its neighbor. Close and reopen the panel. The new relative order must persist. Open each tile and verify it shows its own menu, **BarZen test menu** or **BarZen neighbor menu**. Dismiss with Escape. Restore just the diamond. The checkmark must remain hidden. Return both fixtures to their starting positions and close the neighbor.
+Use a disposable profile for drag tests because dragging can persist a custom order. Hide the checkmark and diamond. Drag one hidden tile onto its neighbor. Close and reopen the panel. The new relative order must persist. With a saved custom order, launch an extra visible fixture before editing the hidden group. Verify it retains its position and is not appended to the saved order. Open each tile and verify it shows its own menu, **BarZen test menu** or **BarZen neighbor menu**. Dismiss with Escape. Restore just the diamond. The checkmark must remain hidden. Return both fixtures to their starting positions and close the neighbor.
 
 ### BZ-006 · A hidden app quits and returns
 

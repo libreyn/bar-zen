@@ -43,6 +43,19 @@ final class LayoutRecoveryTests: XCTestCase {
         XCTAssertEqual(model.skipped, [3, 4])
     }
 
+    @MainActor func testHiddenEditsNeverAdoptUnrelatedNewVisibleOwners() throws {
+        let model = try fixture()
+        model.customLayout = true
+        model.order = ["a", "b", model.handleKey]
+        let newcomer = Tile(id: "newcomer", name: "Extra", icon: model.tiles[0].icon, keys: [5])
+        model.tiles.append(newcomer)
+        model.placeTile(model.tiles[2], hidden: true, onto: nil)
+        XCTAssertEqual(model.order, ["a", "b", model.handleKey, "c"])
+        model.reorder("b", "a")
+        XCTAssertEqual(model.order, ["b", "a", model.handleKey, "c"])
+        XCTAssertFalse(model.order.contains(newcomer.id))
+    }
+
     @MainActor func testReusedWindowIDDoesNotRetryAnotherOwner() throws {
         let model = try fixture()
         model.failedOwners = [1: "another.app"]

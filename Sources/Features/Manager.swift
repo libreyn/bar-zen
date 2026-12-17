@@ -285,9 +285,17 @@ final class Manager: ObservableObject {
         if paused { refresh() } else { apply() }
     }
 
+    // Hidden edits must not append newly launched visible apps to a custom
+    // order. That would drag them to the end on the next reconciliation.
+    private var hiddenOrder: [String] {
+        mergedOrder(order, live: tiles.filter { hidden[$0.id] != nil }.map(\.id))
+    }
+
     func reorder(_ source: String, _ target: String) {
-        guard checkAccess(), canManage, !busy, !activeMenu, tiles.contains(where: { $0.id == source }) else { return }
-        order = reordered(mergedOrder(order,live:tiles.map(\.id)), moving:source, onto:target)
+        guard checkAccess(), canManage, !busy, !activeMenu,
+              hidden[source] != nil, hidden[target] != nil,
+              tiles.contains(where: { $0.id == source }) else { return }
+        order = reordered(hiddenOrder, moving:source, onto:target)
         defaults.set(order, forKey:"order")
         refresh()
     }
@@ -298,7 +306,8 @@ final class Manager: ObservableObject {
         if !current.running && !hide { toggle(current); return }
         let wasHidden = hidden[tile.id] != nil
         if wasHidden == hide && tile.id == target { return }
-        let ids = mergedOrder(customLayout ? order : tiles.map(\.id), live:tiles.map(\.id))
+        let ids = hide ? mergedOrder(hiddenOrder, live: [tile.id])
+                       : mergedOrder(customLayout ? order : [], live: tiles.map(\.id))
         order = placedOrder(ids,moving:tile.id,onto:target)
         defaults.set(order,forKey:"order")
         if !hide { customLayout = true; defaults.set(true,forKey:"customLayout") }
