@@ -1,6 +1,8 @@
 """Verify release gates without network, real credentials, or a write token."""
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -9,6 +11,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 import delivery as d
+import reuse
 
 r = d.r
 
@@ -56,6 +59,14 @@ class DeliveryTests(unittest.TestCase):
                 api.return_value = {"protected": protected, "commit": {"sha": sha}}
                 with self.assertRaises(ValueError):
                     d.guard()
+
+    def test_retry_must_still_target_an_unpublished_commit(self):
+        with patch.object(d, "guard", return_value=self.sha), patch.object(r, "api") as api:
+            api.side_effect = [{"tag_name": self.previous}, {"sha": "0" * 40},
+                               {"tag_name": self.tag}, {"sha": self.sha}]
+            self.assertEqual(d.current_release(), (self.sha, self.previous))
+            with self.assertRaisesRegex(ValueError, "already published"):
+                d.current_release()
 
     def fixture(self):
         name, checksum, _ = r.files(self.p[r.VERSION])
@@ -140,6 +151,80 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn(r.REPO, caller)
         self.assertNotIn("pull_request_target", caller)
         self.assertNotIn("secrets: inherit", caller)
+
+
+class ReuseTests(unittest.TestCase):
+    def setUp(self):
+        self.sha, self.tree = "1" * 40, "2" * 40
+        self.pr = dict(number=42, merged_at="today", merge_commit_sha=self.sha, base={"ref": "main"},
+                       head={"repo": {"full_name": r.REPO}, "sha": "3" * 40})
+        self.run_info = dict(id=37, event="pull_request", head_sha=self.pr["head"]["sha"],
+                             head_repository=self.pr["head"]["repo"].copy(),
+                             status="completed", conclusion="success", head_commit={"tree_id": self.tree})
+        self.artifacts = [dict(name=f"settings-{label}-pr42-{self.tree}-{i+1}", expired=False)
+                          for i, label in enumerate(sorted(reuse.RUNNERS))]
+
+    def result(self):
+        replies = [[self.pr], {"workflow_runs": [self.run_info]}, {"artifacts": self.artifacts}]
+        with patch.object(r, "api", side_effect=replies):
+            return reuse.verified_run(self.sha, self.tree)
+
+    def test_reuse_only_the_merged_pull_request(self):
+        self.assertEqual(self.result(), 37)
+        for key, value in (("merged_at", None), ("merge_commit_sha", "0" * 40),
+                           ("base", {"ref": "feature"}), ("head", {"repo": {"full_name": "fork/app"}})):
+            with self.subTest(key=key), patch.dict(self.pr, {key: value}):
+                self.assertIsNone(self.result())
+        for key, value in (("event", "push"), ("status", "in_progress"), ("conclusion", "failure"),
+                           ("head_sha", "0" * 40), ("head_commit", {"tree_id": "0" * 40}),
+                           ("head_repository", {"full_name": "fork/app"})):
+            with self.subTest(key=key), patch.dict(self.run_info, {key: value}):
+                self.assertIsNone(self.result())
+
+    def test_complete_platform_coverage_for_the_tested_tree(self):
+        for item in self.artifacts:
+            for field in ({"expired": True}, {"name": item["name"].replace("pr42", "pr41")},
+                          {"name": item["name"].replace(self.tree, "0" * 40)}):
+                with patch.dict(item, field):
+                    self.assertIsNone(self.result())
+        self.artifacts.pop()
+        self.assertIsNone(self.result())
+
+    def test_unavailable_or_incomplete_evidence_runs_all_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            output.touch()
+            with patch.dict(os.environ, GITHUB_OUTPUT=str(output)), \
+                    patch.object(d, "guard", return_value=self.sha), patch.object(r, "git", return_value=self.tree), \
+                    patch.object(r, "api", side_effect=[[], [{}], subprocess.CalledProcessError(1, "gh")]):
+                for _ in range(3):
+                    reuse.main()
+                self.assertEqual(output.read_text(), "")
+                with patch.object(reuse, "verified_run", return_value=37):
+                    reuse.main()
+                self.assertEqual(output.read_text(), "verified=true\n")
+
+    def test_required_matrix_and_partial_retries(self):
+        workflows = r.ROOT / ".github/workflows"
+        build = (workflows / "build.yml").read_text()
+        self.assertEqual(set(re.findall(r"runner: ([\w-]+), major:", build)), reuse.RUNNERS)
+        self.assertIn("push:\n    branches: [main]\n  pull_request:", build)
+        self.assertIn("github.event.pull_request.number || 0", build)
+        self.assertIn("steps.source.outputs.tree", build)
+        self.assertIn("needs.reuse.outputs.verified != 'true'", build)
+        self.assertIn("needs.reuse.result == 'success' && needs.reuse.outputs.verified == 'true'", build)
+        release = (workflows / "release.yml").read_text()
+        prepare, rest = release.split("\n  sign:\n")
+        sign, publish = rest.split("\n  publish:\n")
+        self.assertLess(sign.index("ci/delivery.py before-sign"), sign.index("run: ci/sign.sh"))
+        for producer, consumer, job in [(prepare, sign, "prepare"), (sign, publish, "sign")]:
+            self.assertIn("artifact: ${{ steps.upload.outputs.artifact-id }}", producer)
+            self.assertIn("retention-days: 7", producer)
+            download = consumer.split("actions/download-artifact@", 1)[1].split("\n      - ", 1)[0]
+            self.assertIn("artifact-ids: ${{ needs." + job + ".outputs.artifact || '0' }}", download)
+            self.assertNotIn("github.run_attempt", download)
+            self.assertIn("needs." + job + ".outputs.digest", consumer)
+            self.assertIn("actions: read", consumer)
 
 
 if __name__ == "__main__":

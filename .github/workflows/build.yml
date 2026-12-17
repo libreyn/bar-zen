@@ -1,6 +1,7 @@
 name: macOS
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -10,8 +11,34 @@ on:
         default: false
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  reuse:
+    if: >-
+      github.repository == 'thezensuite/bar-zen' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' && vars.ZEN_AUTO_RELEASE == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      verified: ${{ steps.evidence.outputs.verified }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B ci/reuse.py
+
   test:
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.outputs.verified != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +59,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - id: source
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
       - name: Require reviewed settings references
         run: |
           if [ "${{ matrix.major }}" != 15 ]; then
@@ -75,19 +104,23 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: settings-${{ matrix.runner }}
+          name: ${{ job.status == 'success' && 'settings' || 'diagnostics' }}-${{ matrix.runner }}-pr${{ github.event.pull_request.number || 0 }}-${{ steps.source.outputs.tree }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ZenSnapshots/
           if-no-files-found: error
           retention-days: 7
 
   deliver:
-    needs: test
+    needs: [reuse, test]
     if: >-
+      !cancelled() &&
+      (needs.test.result == 'success' ||
+       (needs.test.result == 'skipped' && needs.reuse.result == 'success' && needs.reuse.outputs.verified == 'true')) &&
       github.repository == 'thezensuite/bar-zen' && github.ref == 'refs/heads/main' &&
       ((github.event_name == 'push' && vars.ZEN_AUTO_RELEASE == 'true') ||
        (github.event_name == 'workflow_dispatch' && inputs.sign_only))
     permissions:
       contents: write
+      actions: read
     uses: ./.github/workflows/release.yml
     secrets:
       APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
