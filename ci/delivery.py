@@ -63,11 +63,16 @@ def guard(publish=False):
     return sha
 
 
-def plan():
+def current_release():
     sha = guard()
     previous = r.api("releases/latest")["tag_name"]
-    p = candidate(previous)
     check(r.api("commits/" + previous)["sha"] != sha, "Commit already published")
+    return sha, previous
+
+
+def plan():
+    sha, previous = current_release()
+    p = candidate(previous)
     print(f"Preparing {r.APP} {p[r.VERSION]} ({p[r.BUILD]}) from {sha}")
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         print(f"previous={previous}", file=out)
@@ -167,6 +172,8 @@ if __name__ == "__main__":
     tmp = Path(os.environ["RUNNER_TEMP"])
     if action == "plan":
         plan()
+    elif action == "before-sign":
+        check(current_release()[1] == previous, "Release changed since packaging")
     elif action == "prepare":
         prepare(previous, tmp / "unsigned")
     elif action == "filename":

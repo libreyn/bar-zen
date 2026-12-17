@@ -38,6 +38,7 @@ jobs:
     outputs:
       previous: ${{ steps.plan.outputs.previous }}
       digest: ${{ steps.archive.outputs.digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -53,12 +54,13 @@ jobs:
           set -euo pipefail
           python3 -B ci/delivery.py prepare
           echo "digest=$(shasum -a 256 "$RUNNER_TEMP/unsigned/candidate.zip" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - id: upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: candidate-${{ github.run_attempt }}
           path: ${{ runner.temp }}/unsigned/candidate.zip
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   sign:
     needs: prepare
@@ -67,17 +69,22 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
+      actions: read
     env:
       PREVIOUS: ${{ needs.prepare.outputs.previous }}
     outputs:
       digest: ${{ steps.verify.outputs.digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: candidate-${{ github.run_attempt }}
+          # On a partial retry the producer may belong to an earlier attempt.
+          artifact-ids: ${{ needs.prepare.outputs.artifact || '0' }}
+          merge-multiple: true
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/unsigned
       - name: Check candidate and pinned Sparkle tools before loading any credentials
         env:
@@ -98,6 +105,10 @@ jobs:
           echo 'f5328479d1cc4474e22ee872b4bba05f1db736490aedf9edfa50cf07f98a6c15  sparkle.zip' | shasum -a 256 -c -
           ditto -xk sparkle.zip sparkle
           test -x sparkle/bin/generate_appcast
+      - name: Confirm main and the previous release are still current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B ci/delivery.py before-sign
       - name: Sign, notarize, staple and check Gatekeeper
         env:
           APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
@@ -113,7 +124,8 @@ jobs:
         run: ci/feed.sh
       - id: verify
         run: python3 -B ci/delivery.py digest
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - id: upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: verified-${{ github.run_attempt }}
           path: ${{ runner.temp }}/final/
@@ -126,13 +138,17 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: verified-${{ github.run_attempt }}
+          # On a partial retry the producer may belong to an earlier attempt.
+          artifact-ids: ${{ needs.sign.outputs.artifact || '0' }}
+          merge-multiple: true
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/final
       - name: Verify hashes, stage draft, check uploaded assets and publish
         env:
