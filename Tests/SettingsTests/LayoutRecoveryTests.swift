@@ -1,0 +1,258 @@
+import XCTest
+import SwiftUI
+import Policy
+import ZenCompatibility
+import ZenSnapshots
+import ZenSystem
+@testable import BarModule
+
+final class LayoutRecoveryTests: XCTestCase {
+    @MainActor private func fixture() throws -> Manager {
+        let domain = "BarZenTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        addTeardownBlock { UserDefaults(suiteName: domain)?.removePersistentDomain(forName: domain) }
+        let services = ZenServices(previewLogin: .off, trusted: true, updates: .automatic)
+        let model = Manager(preview: services, os: ZenOSVersion(26), defaults: defaults)
+        let icon = try XCTUnwrap(NSImage(systemSymbolName: "bolt.circle", accessibilityDescription: nil))
+        model.tiles = [
+            Tile(id: "a", name: "First", icon: icon, keys: [1, 2]),
+            Tile(id: "b", name: "Second", icon: icon, keys: [3]),
+            Tile(id: "c", name: "Third", icon: icon, keys: [4]),
+            Tile(id: "d", name: "Unavailable Sample Application", icon: icon, keys: [])
+        ]
+        model.hidden = ["a": "First", "b": "Second"]
+        model.order = ["a", "b", "c"]
+        model.folded = true
+        return model
+    }
+
+    @MainActor func testRetryRemovesOnlyFailedSiblingsOfOneApp() throws {
+        let model = try fixture()
+        model.failedOwners = [1: "a", 2: "a", 3: "b", 4: "c"]
+        let initial = model.currentLayout
+        XCTAssertEqual(model.issue(for: model.tiles[0]), .visible)
+        XCTAssertEqual(model.issue(for: model.tiles[2]), .order)
+        XCTAssertEqual(model.issue(for: model.tiles[3]), .unavailable)
+        model.retry(model.tiles[0])
+        XCTAssertEqual(model.skipped, [3, 4])
+        XCTAssertNil(model.issue(for: model.tiles[0]))
+        XCTAssertEqual(model.currentLayout, initial)
+        XCTAssertTrue(model.folded)
+        model.activeMenu = true
+        model.retry(model.tiles[1])
+        XCTAssertEqual(model.skipped, [3, 4])
+    }
+
+    @MainActor func testReusedWindowIDDoesNotRetryAnotherOwner() throws {
+        let model = try fixture()
+        model.failedOwners = [1: "another.app"]
+        XCTAssertNil(model.issue(for: model.tiles[0]))
+        model.retry(model.tiles[0])
+        XCTAssertEqual(model.failedOwners, [1: "another.app"])
+    }
+
+    @MainActor func testManualPauseSurvivesEveryEditAndDisplayChange() throws {
+        let model = try fixture()
+        model.recover()
+        let generation = model.generation
+        model.placeTile(model.tiles[2], hidden: true, onto: "a")
+        model.placeTile(model.tiles[1], hidden: false, onto: nil)
+        model.reorder("c", "a")
+        model.toggle(model.tiles[0])
+        model.screenChanged()
+        XCTAssertTrue(model.paused)
+        XCTAssertTrue(model.defaults.bool(forKey: "paused"))
+        XCTAssertEqual(model.defaults.dictionary(forKey: "hidden") as? [String:String], ["c":"Third"])
+        XCTAssertEqual(model.defaults.stringArray(forKey: "order"), model.order)
+        XCTAssertFalse(model.folded)
+        XCTAssertFalse(model.busy)
+        XCTAssertEqual(model.generation, generation)
+        model.resume()
+        XCTAssertFalse(model.paused)
+        XCTAssertFalse(model.defaults.bool(forKey: "paused"))
+    }
+
+    @MainActor func testRevocationCancelsWorkExactlyOnceRegardlessOfObserverOrder() throws {
+        for refreshFirst in [false, true] {
+            let model = try fixture()
+            let initial = model.currentLayout
+            model.busy = true
+            model.activeMenu = true
+            model.readAccess = { false }
+            if refreshFirst { model.refresh() }
+            model.tick()
+            model.refresh()
+            XCTAssertEqual(model.generation, 1)
+            XCTAssertFalse(model.trusted)
+            XCTAssertTrue(model.paused)
+            XCTAssertFalse(model.folded)
+            XCTAssertFalse(model.activeMenu)
+            XCTAssertFalse(model.busy)
+            model.placeTile(model.tiles[0], hidden: false, onto: nil)
+            model.toggle(model.tiles[0])
+            model.resume()
+            XCTAssertEqual(model.currentLayout, initial)
+            model.readAccess = { true }
+            model.tick()
+            XCTAssertTrue(model.canManage)
+            XCTAssertTrue(model.paused)
+            model.emergencyAvailable = false
+            model.resume()
+            XCTAssertTrue(model.paused)
+            model.emergencyAvailable = true
+            model.resume()
+            XCTAssertFalse(model.paused)
+        }
+    }
+
+    @MainActor func testPauseWithoutSelectionsCanBeResumedAfterEditing() throws {
+        let model = try fixture()
+        model.recover()
+        model.toggle(model.tiles[0])
+        model.toggle(model.tiles[1])
+        XCTAssertTrue(model.hidden.isEmpty)
+        XCTAssertTrue(model.showsHidingControls)
+        model.placeTile(model.tiles[2], hidden: true, onto: nil)
+        XCTAssertTrue(model.paused)
+    }
+
+    private let slots = [Slot(1, "a", left: true), Slot(2, "a", left: true),
+                         Slot(3, "b", left: true), Slot(4, "c", left: false)]
+
+    @MainActor func testRestoreVerifiedLayoutAfterRestartPreservesPauseAndOtherSettings() throws {
+        let model = try fixture()
+        model.customLayout = true
+        let original = model.currentLayout
+        model.rememberVerified(slots, visible: [4], ordered: true)
+        XCTAssertEqual(SavedLayout.load(model.defaults), original)
+        model.recover()
+        model.placeTile(model.tiles[2], hidden: true, onto: "b")
+        model.defaults.set(50, forKey: "size")
+        model.verifiedLayout = SavedLayout.load(model.defaults)
+        XCTAssertTrue(model.canRestore)
+        model.restoreVerified()
+        XCTAssertEqual(model.currentLayout, original)
+        XCTAssertTrue(model.defaults.bool(forKey: "paused"))
+        XCTAssertEqual(model.defaults.integer(forKey: "size"), 50)
+        XCTAssertFalse(model.canRestore)
+    }
+
+    @MainActor func testIncompletePlacementNeverReplacesLastGoodLayout() throws {
+        let model = try fixture()
+        let original = model.currentLayout
+        model.rememberVerified(slots, visible: [4], ordered: true)
+        model.order.reverse()
+        for visibility: Set<UInt32> in [[1,4], [2,4], [3,4], []] {
+            model.rememberVerified(slots, visible: visibility, ordered: true)
+        }
+        model.rememberVerified(slots, visible: [4], ordered: false)
+        model.rememberVerified(slots + [Slot(5, nil, left: true)], visible: [4], ordered: true)
+        model.rememberVerified(slots.filter { $0.owner != "b" }, visible: [4], ordered: true)
+        model.failedOwners = [2: "a"]
+        model.rememberVerified(slots, visible: [4], ordered: true)
+        model.failedOwners = [:]
+        model.folded = false
+        model.rememberVerified(slots, visible: [4], ordered: true)
+        XCTAssertEqual(SavedLayout.load(model.defaults), original)
+        model.defaults.set(Data([0xFF]), forKey: "verifiedLayout")
+        XCTAssertNil(SavedLayout.load(model.defaults))
+    }
+
+    @MainActor func testRevocationCancelsPendingDisplayChangeAndBlocksAutomaticResume() async throws {
+        let model = try fixture()
+        model.screenChanged()
+        let screenToken = model.generation
+        XCTAssertTrue(model.busy)
+        model.readAccess = { false }
+        model.tick()
+        XCTAssertGreaterThan(model.generation, screenToken)
+        model.readAccess = { true }
+        model.refresh()
+        XCTAssertFalse(model.busy)
+        XCTAssertTrue(model.paused)
+        XCTAssertFalse(model.folded)
+        XCTAssertTrue(model.defaults.bool(forKey: "paused"))
+    }
+
+    @MainActor func testMissingAccessAtStartupOnlyPausesConfiguredLayouts() throws {
+        let model = try fixture()
+        model.trusted = false
+        model.readAccess = { false }
+        model.hidden = [:]
+        model.refresh()
+        XCTAssertFalse(model.paused)
+        model.hidden = ["a": "First"]
+        model.refresh()
+        XCTAssertTrue(model.paused)
+        model.readAccess = { true }
+        model.tick()
+        XCTAssertTrue(model.paused)
+    }
+
+    @MainActor func testNeighborSurvivesIDChangesWithoutGuessingBetweenSiblings() throws {
+        let old = Data(#"{"owner":"a","window":1,"next":2}"#.utf8)
+        let legacy = try JSONDecoder().decode(Manager.Origin.self, from: old)
+        let reused = Slot(2, "other", left: false)
+        let moved = Slot(3, "b", left: false)
+        let sibling = Slot(4, "b", left: false)
+        XCTAssertEqual(legacy.neighbor(in: [reused]), 2)
+        XCTAssertNil(legacy.neighbor(in: [moved]))
+        let saved = Manager.Origin(owner: "a", window: 1, next: 2, nextOwner: "b")
+        XCTAssertEqual(saved.neighbor(in: [reused, moved]), 3)
+        XCTAssertNil(saved.neighbor(in: [reused, moved, sibling]))
+        XCTAssertNil(saved.neighbor(in: [reused]))
+        XCTAssertEqual(saved.neighbor(in: [Slot(2, "b", left: false), sibling]), 2)
+    }
+
+    @MainActor func testImportedLayoutWorksAcrossIndependentUpdates() throws {
+        let model = try fixture()
+        let old = "dev.chanjeon.CmdVZen"
+        let new = "com.thezensuite.CmdVZen"
+        model.hidden = [old: "CmdVZen", new: "CmdVZen"]
+        model.order = [old, new, model.handleKey]
+        model.customLayout = true
+        for owner in [old, new] {
+            let aliases = BundleMigration.dormantAliases(hidden: model.hidden, live: [owner])
+            XCTAssertEqual(aliases[owner == old ? new : old], owner)
+            XCTAssertTrue(model.currentLayout.matches([Slot(7, owner, left: true)], visible: [], folded: true))
+        }
+        let both = BundleMigration.dormantAliases(hidden: model.hidden, live: [old, new])
+        XCTAssertNil(both[old])
+        XCTAssertNil(both[new])
+        let tile = Tile(id: new, name: "CmdVZen", icon: model.tiles[0].icon, keys: [7])
+        model.tiles = [tile]
+        model.toggle(tile)
+        XCTAssertTrue(model.hidden.isEmpty)
+    }
+
+    @MainActor func testMissingVisibleOwnerCannotVerifyCustomOrder() throws {
+        let model = try fixture()
+        model.customLayout = true
+        model.order.append("absent")
+        model.rememberVerified(slots, visible: [4], ordered: true)
+        XCTAssertNil(model.verifiedLayout)
+    }
+
+    @MainActor func testFailureFeedbackFitsInBothAppearances() throws {
+        let model = try fixture()
+        model.rememberVerified(slots, visible: [4], ordered: true)
+        model.hidden["d"] = "Unavailable Sample Application"
+        model.failedOwners = [1: "a", 3: "b", 4: "c"]
+        model.menuFailure = MenuFailure(owner: "a", window: 1, secondary: false, reason: "Not enough space")
+        for dark in [false, true] {
+            let panel = try ZenSnapshot.render(Dashboard(model: model, openSettings: {}), dark: dark)
+            let layout = try ZenSnapshot.render(BarSettings(model: model), dark: dark)
+            let panelImage = try XCTUnwrap(NSBitmapImageRep(data: panel))
+            let layoutImage = try XCTUnwrap(NSBitmapImageRep(data: layout))
+            XCTAssertEqual(panelImage.pixelsWide, 652)
+            XCTAssertLessThan(panelImage.pixelsHigh, 1200)
+            XCTAssertEqual(layoutImage.pixelsHigh, 1104)
+            if let output = ProcessInfo.processInfo.environment["BARZEN_PREVIEW_OUTPUT"] {
+                let path = URL(fileURLWithPath: output)
+                let mode = dark ? "dark" : "light"
+                try panel.write(to: path.appendingPathComponent("panel-\(mode).png"))
+                try layout.write(to: path.appendingPathComponent("layout-\(mode).png"))
+            }
+        }
+    }
+}

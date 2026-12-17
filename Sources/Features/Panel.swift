@@ -20,18 +20,19 @@ struct Dashboard: View {
             }.padding(.horizontal,8).frame(height:27)
             if !model.supported {
                 Text("Menu bar management requires macOS 15 or 26.").font(.callout)
-            } else if !model.emergencyAvailable {
-                Text("Hiding paused because ⌃⌥⌘H is unavailable.").font(.callout)
             } else if !model.trusted {
                 VStack(alignment:.leading,spacing:7) {
                     Text("Allow BarZen in Accessibility to move icons and open menus.")
                         .fixedSize(horizontal:false,vertical:true)
                     Button("Open Accessibility Settings…",action:model.permissions)
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(10).background(fill,in:RoundedRectangle(cornerRadius:11))
+            } else if !model.emergencyAvailable {
+                ShortcutNotice(model: model)
             }
             if let message = model.message {
                 Text(message).font(.callout).fixedSize(horizontal:false,vertical:true).foregroundStyle(.secondary)
             }
+            LayoutFeedback(model: model)
             if !model.supported {
                 Button("Open Settings…", action: openSettings)
             } else if shown.isEmpty {
@@ -64,11 +65,11 @@ struct Dashboard: View {
                 } label: {
                     HStack {
                         Image(systemName:model.paused ? "eye.slash" : "eye")
-                        Text(model.paused ? "Resume Hiding" : "Show All and Pause")
+                        Text(model.paused ? "Resume Hiding" : "Pause Hiding")
                         Spacer()
                         if !model.paused { Text("⌃⌥⌘H").foregroundStyle(.secondary) }
                     }.padding(.horizontal,12).frame(height:36).background(fill,in:RoundedRectangle(cornerRadius:10))
-                }.buttonStyle(.plain).disabled(model.paused && !model.canManage)
+                }.buttonStyle(.plain).disabled(model.paused && (!model.canManage || model.busy || model.activeMenu))
             }
         }.padding(12).frame(width:326).zenPanelStyle()
     }
@@ -93,7 +94,7 @@ struct BarSettings: View {
                 } label: {
                     Label(model.paused ? "Resume Hiding" : "Pause Hiding",
                           systemImage: model.paused ? "play.fill" : "pause.fill")
-                }.disabled(model.paused && (!model.canManage || model.busy))
+                }.disabled(model.paused && (!model.canManage || model.busy || model.activeMenu))
                 if !model.paused { Text("⌃⌥⌘H").foregroundStyle(.secondary) }
             }
             if model.busy { ProgressView().controlSize(.small) }
@@ -116,12 +117,13 @@ struct BarSettings: View {
             } else if !model.trusted {
                 Button("Enable Accessibility to move icons…", action: model.permissions)
             } else if !model.emergencyAvailable {
-                Text("Hiding paused because ⌃⌥⌘H is unavailable.")
+                ShortcutNotice(model: model)
             }
             if let message = model.message {
                 Text(message).font(.callout).foregroundStyle(.secondary)
             }
             if model.supported {
+                LayoutFeedback(model: model, compact: true)
                 LayoutEditor(model:model, fill:fill)
                 HStack {
                     Label("Icon size", systemImage: "square.grid.2x2")
@@ -134,6 +136,94 @@ struct BarSettings: View {
             }
             Spacer(minLength: 0)
         }.padding(20)
+    }
+}
+
+private struct ShortcutNotice: View {
+    @ObservedObject var model: Manager
+    var body: some View {
+        HStack {
+            Text("Free up ⌃⌥⌘H to enable hiding.").font(.callout)
+            Button("Retry", action: model.retryShortcut)
+        }
+    }
+}
+
+private struct IssueBadge: View {
+    @ObservedObject var model: Manager
+    let tile: Tile
+
+    var body: some View {
+        if let issue = model.issue(for: tile), issue != .unavailable {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .symbolRenderingMode(.multicolor)
+                .background(.background, in: Circle())
+                .accessibilityLabel(issue.rawValue)
+        }
+    }
+}
+
+private struct LayoutFeedback: View {
+    @ObservedObject var model: Manager
+    var compact = false
+    @State private var confirmingRestore = false
+
+    var body: some View {
+        let affected = model.tiles.filter { model.issue(for: $0) != nil }
+        if model.canManage {
+            if model.paused && model.message == nil {
+                Text("Hiding paused. Changes apply when you resume.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if let failure = model.menuFailure,
+               let tile = model.tiles.first(where: { $0.id == failure.owner && $0.keys.contains(failure.window) }) {
+                HStack {
+                    Text(tile.name + " · " + failure.reason).lineLimit(2)
+                    Spacer()
+                    Button("Try Again") {
+                        model.open(failure.window, owner: failure.owner, right: failure.secondary)
+                    }
+                }.font(.callout).disabled(model.busy || model.activeMenu)
+            }
+            if !affected.isEmpty {
+                let issues = ScrollView {
+                    VStack(spacing: 6) {
+                        ForEach(affected) { tile in
+                            if let issue = model.issue(for: tile) {
+                                HStack(spacing: 6) {
+                                    Text(tile.name).lineLimit(1).help(tile.name)
+                                    Spacer(minLength: 0)
+                                    Text(issue.rawValue).fixedSize()
+                                    if issue != .unavailable {
+                                        Button("Retry") { model.retry(tile) }
+                                            .accessibilityLabel("Retry " + tile.name)
+                                    }
+                                }.frame(height: 24)
+                            }
+                        }
+                    }.padding(.horizontal, 10).padding(.vertical, 6)
+                }
+                .frame(height: CGFloat(min(affected.count, 3) * 30 + 6))
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                .font(.callout).controlSize(.small).disabled(model.busy || model.activeMenu)
+                if compact && affected.count > 1 {
+                    DisclosureGroup("\(affected.count) icons need attention") { issues }
+                        .font(.callout)
+                } else {
+                    issues
+                }
+            }
+            if model.canRestore && (model.paused || !affected.isEmpty || model.message != nil) {
+                Button("Restore Last Working Layout…") { confirmingRestore = true }
+                    .disabled(model.busy || model.activeMenu)
+                    .alert("Restore the last working layout?", isPresented: $confirmingRestore) {
+                        Button("Cancel", role: .cancel) {}
+                        Button("Restore", action: model.restoreVerified)
+                    } message: {
+                        Text("This replaces your current icon order and hidden selections.")
+                    }
+            }
+        }
     }
 }
 
@@ -194,7 +284,7 @@ private struct LayoutEditor: View {
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:5),spacing:4) {
                 ForEach(tiles) { tile in
                     VStack(spacing:3) {
-                        icon(tile)
+                        icon(tile).overlay(alignment: .topTrailing) { IssueBadge(model: model, tile: tile) }
                         Text(tile.name).font(.system(size:11)).lineLimit(1)
                     }
                     .frame(maxWidth:.infinity).frame(height:68)
@@ -213,7 +303,10 @@ private struct LayoutEditor: View {
                         })
                     .contextMenu {
                         if tile.id != model.handleKey {
-                            Button(hidden ? "Restore to Menu Bar" : "Hide") {
+                            if model.issue(for: tile) == .visible || model.issue(for: tile) == .order {
+                                Button("Retry") { model.retry(tile) }
+                            }
+                            Button(hidden ? (tile.running ? "Restore to Menu Bar" : "Remove from Layout") : "Hide") {
                                 model.placeTile(tile,hidden:!hidden,onto:nil)
                             }
                         }
@@ -253,6 +346,7 @@ private struct Cell: View {
         let side = CGFloat(model.size.rawValue)
         VStack(spacing:3) {
             Image(nsImage:tile.icon).resizable().interpolation(.high).scaledToFit().padding(tile.system ? 4 : 0).frame(width:side,height:side)
+                .overlay(alignment: .topTrailing) { IssueBadge(model: model, tile: tile) }
             Text(tile.name).font(.system(size:11,weight:.medium)).lineLimit(1).truncationMode(.tail)
         }.frame(maxWidth:.infinity).frame(height:side+30)
             .background(Color.primary.opacity(hover ? 0.12 : 0),in:RoundedRectangle(cornerRadius:10))
@@ -275,16 +369,19 @@ private struct Cell: View {
                         model.reorder(tile.id,id)
                     }
                 })
-            .onTapGesture { if let id = tile.keys.first { model.open(id) } }
+            .onTapGesture { if let id = tile.keys.first { model.open(id, owner: tile.id) } }
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { if let id = tile.keys.first { model.open(id) } }
+            .accessibilityAction { if let id = tile.keys.first { model.open(id, owner: tile.id) } }
             .contextMenu {
                 ForEach(Array(tile.keys.enumerated()),id:\.element) { pair in
-                    Button("Open Menu"+(tile.keys.count > 1 ? " \(pair.offset+1)" : "")) { model.open(pair.element) }
-                    Button("Secondary Menu"+(tile.keys.count > 1 ? " \(pair.offset+1)" : "")) { model.open(pair.element,right:true) }
+                    Button("Open Menu"+(tile.keys.count > 1 ? " \(pair.offset+1)" : "")) { model.open(pair.element, owner: tile.id) }
+                    Button("Secondary Menu"+(tile.keys.count > 1 ? " \(pair.offset+1)" : "")) { model.open(pair.element, owner: tile.id, right: true) }
                 }
                 Divider()
-                Button("Restore to Menu Bar") { model.toggle(tile) }
+                if model.issue(for: tile) == .visible {
+                    Button("Retry") { model.retry(tile) }
+                }
+                Button(tile.running ? "Restore to Menu Bar" : "Remove from Layout") { model.toggle(tile) }
             }
     }
 }

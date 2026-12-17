@@ -138,7 +138,7 @@ extension Item {
             e.setIntegerValueField(.eventSourceUserData,value:0x425A454E)
             return e
         }
-        guard events.count == 2 else { return false }
+        guard events.count == 2, ZenPermissions.live.isTrusted, dragInputIsIdle() else { return false }
         postInPlace(events)
         return true
     }
@@ -146,6 +146,7 @@ extension Item {
     // Match the exact status item, including apps with several menu extras.
     // A timeout after dispatch is ambiguous. Never send a second click in that case.
     func pressAccessible() -> Bool {
+        guard ZenPermissions.live.isTrusted else { return false }
         if let element {
             let result = AXUIElementPerformAction(element,kAXPressAction as CFString)
             return result == .success || result == .cannotComplete
@@ -162,6 +163,7 @@ extension Item {
                   CFGetTypeID(position) == AXValueGetTypeID(),
                   AXValueGetValue(position as! AXValue,.cgPoint,&origin),
                   abs(origin.x - frame.minX) <= 2, abs(origin.y - frame.minY) <= 2 else { continue }
+            guard ZenPermissions.live.isTrusted else { return false }
             let result = AXUIElementPerformAction(element,kAXPressAction as CFString)
             return result == .success || result == .cannotComplete
         }
@@ -175,5 +177,16 @@ extension Item {
                   let layer = row[kCGWindowLayer as String] as? Int, layer != 25, layer > 0 else { return nil }
             return row[kCGWindowNumber as String] as? UInt32
         })
+    }
+}
+
+extension Item {
+    @MainActor
+    func reachable(beside handle: Item) -> Bool {
+        guard visible, handle.visible, let top = NSScreen.screens.first?.frame.maxY else { return false }
+        return NSScreen.screens.contains { screen in
+            BarDisplay(frame: screen.frame, right: screen.auxiliaryTopRightArea, desktopTop: top)
+                .canOpen(frame, beside: handle.frame)
+        }
     }
 }

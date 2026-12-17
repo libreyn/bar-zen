@@ -40,12 +40,18 @@ final class Manager: ObservableObject {
         didSet { defaults.set(size.rawValue, forKey: "size") }
     }
     var folded = false
-    var activeMenu = false
+    @Published var activeMenu = false
+    @Published var verifiedLayout: SavedLayout?
+    @Published var menuFailure: MenuFailure?
+    var showFailure: () -> Void = {}
+    var retryShortcut: () -> Void = {}
+    var readAccess: () -> Bool = { ZenPermissions.live.isTrusted }
     var generation = 0
     var order: [String]
     let handleKey = "barzen:handle"
     var customLayout = false
-    var skipped = Set<UInt32>()
+    @Published var failedOwners = [UInt32: String]()
+    var skipped: Set<UInt32> { Set(failedOwners.keys) }
     private var deferredLayout = false
     private var retryAfter: TimeInterval?
     private var layoutRecovery = LayoutRecovery()
@@ -56,13 +62,25 @@ final class Manager: ObservableObject {
         let owner: String
         let window: UInt32
         let next: UInt32?
+        var nextOwner: String?
+
+        // Window IDs can change or be reused after a display or app restart.
+        func neighbor(in candidates: [Slot]) -> UInt32? {
+            guard let next else { return nil }
+            if candidates.contains(where: { $0.id == next && (nextOwner == nil || $0.owner == nextOwner) }) {
+                return next
+            }
+            guard let nextOwner else { return nil }
+            let matches = candidates.filter { $0.owner == nextOwner }
+            return matches.count == 1 ? matches[0].id : nil
+        }
     }
     var origins: [Origin] = [] {
         didSet { defaults.set(try? JSONEncoder().encode(origins),forKey:"origins") }
     }
     var lastExtras = [UInt32:String]()
     var lastIDs = Set<UInt32>()
-    var emergencyAvailable = true
+    @Published var emergencyAvailable = true
     var buttonID: UInt32 { UInt32(clamping: button.button?.window?.windowNumber ?? 0) }
     var dividerID: UInt32 { UInt32(clamping: divider.button?.window?.windowNumber ?? 0) }
     private let os: ZenOSVersion
@@ -70,7 +88,7 @@ final class Manager: ObservableObject {
         ZenCapability.evaluate(on: os, supportedMajors: [15, 26], requiresAccessibility: true, trusted: trusted)
     }
     var supported: Bool { menuAccess != .unsupportedSystem }
-    var showsHidingControls: Bool { supported && (!hidden.isEmpty || customLayout) }
+    var showsHidingControls: Bool { supported && (paused || !hidden.isEmpty || customLayout) }
     var canManage: Bool { menuAccess == .available && emergencyAvailable }
 
     init(preview: ZenServices? = nil, os: ZenOSVersion = .current,
@@ -80,13 +98,15 @@ final class Manager: ObservableObject {
         let services = preview ?? live ?? ZenServices()
         self.services = services
         trusted = services.trusted
-        if preview != nil {
+        if let preview {
+            readAccess = { preview.trusted }
             hidden = [:]
             paused = false
             order = []
             size = .medium
             return
         }
+        verifiedLayout = SavedLayout.load(defaults)
         customLayout = defaults.bool(forKey:"customLayout")
         if let data = defaults.data(forKey:"origins") {
             origins = (try? JSONDecoder().decode([Origin].self,from:data)) ?? []
@@ -123,7 +143,7 @@ final class Manager: ObservableObject {
         generation += 1
         for job in Array(pending.values) { await job.value }
         if supported {
-            let wasPaused = paused
+            let wasPaused = defaults.bool(forKey: "paused")
             if !origins.isEmpty && ZenPermissions.live.isTrusted {
                 await withCheckedContinuation { continuation in
                     recover { continuation.resume() }
@@ -137,12 +157,39 @@ final class Manager: ObservableObject {
         NSStatusBar.system.removeStatusItem(button)
     }
 
+    // Focus changes, timer ticks and user actions must observe the same transition.
+    // In particular a refresh must never consume a revocation before tick sees it.
+    @discardableResult
+    func checkAccess() -> Bool {
+        guard supported else { return false }
+        let access = readAccess()
+        // A previously configured layout may start without access after an update.
+        if trusted == access {
+            if !access && !paused && (!hidden.isEmpty || customLayout) { recover() }
+            return access
+        }
+        trusted = access
+        if !access {
+            recover()
+        } else if !paused {
+            deferredLayout = true
+        }
+        return access
+    }
+
     func refresh() {
         guard supported else { return }
+        checkAccess()
+        guard !services.isPreview else { return }
         let rows = Item.bar()
+        reconcileFailures(rows)
         let items = rows.filter { $0.key != nil }
+        if let failure = menuFailure, !items.contains(where: { $0.id == failure.window && $0.key == failure.owner }) {
+            menuFailure = nil
+        }
         let groups = Dictionary(grouping:items) { $0.key! }
-        var ids = Set(groups.keys).union(hidden.keys)
+        let dormant = BundleMigration.dormantAliases(hidden: hidden, live: Set(groups.keys))
+        var ids = Set(groups.keys).union(hidden.keys).subtracting(dormant.keys)
         ids.insert(handleKey)
         let live = rows.compactMap { $0.id == buttonID ? handleKey : $0.key }
         // Keep hidden tiles independent of the order macOS happens to move them.
@@ -168,34 +215,84 @@ final class Manager: ObservableObject {
                         icon:icon ?? NSWorkspace.shared.icon(for:.applicationBundle),
                         keys:group.map(\.id))
         }
-        trusted = ZenPermissions.live.isTrusted
+        if !deferredLayout, retryAfter == nil, !busy, !paused, canManage,
+           currentLayout != verifiedLayout,
+           let handle = rows.first(where: { $0.id == buttonID && $0.visible }),
+           let wall = rows.first(where: { $0.id == dividerID && $0.frame.minX < handle.frame.minX }),
+           abs(wall.point.y - handle.point.y) < 5 {
+            let slots = placementRows(rows, boundary: wall).map {
+                Slot($0.id, $0.key, left: $0.frame.midX < wall.frame.minX)
+            }
+            rememberVerified(slots, visible: Set(rows.filter(\.visible).map(\.id)),
+                             ordered: ordering(rows) == nil)
+        }
+    }
+
+    private func skip(_ item: Item) {
+        guard let key = item.key else { return }
+        failedOwners[item.id] = key
+    }
+
+    private func reconcileFailures(_ rows: [Item]) {
+        guard !failedOwners.isEmpty else { return }
+        let wall = folded ? rows.first { $0.id == dividerID } : nil
+        let remaining = failedOwners.filter { id, owner in
+            guard let row = rows.first(where: { $0.id == id && $0.key == owner }) else { return false }
+            // An offscreen icon on the wrong side may just be clipped by the notch.
+            guard let wall, hidden[owner] != nil, !row.visible,
+                  abs(row.point.y - wall.point.y) < 5 else { return true }
+            return row.frame.maxX > wall.frame.minX
+        }
+        if remaining != failedOwners { failedOwners = remaining }
+    }
+
+    func retry(_ tile: Tile) {
+        guard checkAccess(), canManage, !paused, !busy, !activeMenu,
+              let current = tiles.first(where: { $0.id == tile.id }),
+              current.keys.contains(where: { failedOwners[$0] == current.id }) else { return }
+        failedOwners = failedOwners.filter { $0.value != current.id }
+        apply(keepFolded: true)
+    }
+
+    func restoreVerified() {
+        guard checkAccess(), canManage, !busy, !activeMenu, canRestore, let verifiedLayout else { return }
+        hidden = verifiedLayout.hidden
+        order = verifiedLayout.order
+        customLayout = verifiedLayout.custom
+        defaults.set(hidden, forKey: "hidden")
+        defaults.set(order, forKey: "order")
+        defaults.set(customLayout, forKey: "customLayout")
+        menuFailure = nil
+        failedOwners.removeAll()
+        message = nil
+        if paused { refresh() } else { apply() }
     }
 
     func reorder(_ source: String, _ target: String) {
-        guard supported, tiles.contains(where: { $0.id == source }) else { return }
+        guard checkAccess(), canManage, !busy, !activeMenu, tiles.contains(where: { $0.id == source }) else { return }
         order = reordered(mergedOrder(order,live:tiles.map(\.id)), moving:source, onto:target)
         defaults.set(order, forKey:"order")
         refresh()
     }
 
     func placeTile(_ tile:Tile, hidden hide:Bool, onto target:String?) {
-        guard !busy, !activeMenu, canManage, !(tile.id == handleKey && hide),
-              tiles.contains(where: { $0.id == tile.id }) else { return }
+        guard checkAccess(), !busy, !activeMenu, canManage, !(tile.id == handleKey && hide),
+              let current = tiles.first(where: { $0.id == tile.id }) else { return }
+        if !current.running && !hide { toggle(current); return }
         let wasHidden = hidden[tile.id] != nil
         if wasHidden == hide && tile.id == target { return }
         let ids = mergedOrder(customLayout ? order : tiles.map(\.id), live:tiles.map(\.id))
         order = placedOrder(ids,moving:tile.id,onto:target)
         defaults.set(order,forKey:"order")
         if !hide { customLayout = true; defaults.set(true,forKey:"customLayout") }
-        hidden[tile.id] = hide ? tile.name : nil
-        defaults.set(hidden,forKey:"hidden")
+        setHidden(tile, hide)
         refresh()
-        if wasHidden && hide { return }
-        if paused { resume() }
-        else if !wasHidden && !hide {
+        if menuFailure?.owner == tile.id { menuFailure = nil }
+        guard !paused, !services.isPreview, !(wasHidden && hide) else { return }
+        if !wasHidden && !hide {
             // A visible-only sort does not need to flash the hidden icons.
             busy = true
-            skipped.removeAll()
+            failedOwners = failedOwners.filter { $0.value != tile.id }
             message = nil
             let token = generation
             schedule { [self] in
@@ -206,7 +303,7 @@ final class Manager: ObservableObject {
     }
 
     func screenChanged() {
-        guard supported, !paused else { return }
+        guard checkAccess(), canManage, !paused else { return }
         generation += 1
         let token = generation
         busy = true
@@ -217,7 +314,8 @@ final class Manager: ObservableObject {
             guard token == generation else { return }
             busy = false
             refresh()
-            skipped.removeAll()
+            guard token == generation else { return }
+            failedOwners.removeAll()
             arrivals = ArrivalCheck()
             apply(keepFolded:true)
         }
@@ -228,7 +326,7 @@ final class Manager: ObservableObject {
         let visible = rows.filter { item in
             if item.id == buttonID { return true }
             guard let key = item.key else { return false }
-            return hidden[key] == nil && !skipped.contains(item.id)
+            return hidden[key] == nil && failedOwners[item.id] == nil
         }
         let desired = order.flatMap { key in
             visible.filter { ($0.id == buttonID ? handleKey : $0.key) == key }.map(\.id)
@@ -240,7 +338,7 @@ final class Manager: ObservableObject {
     // The regular timer can start a fresh pass after a long gesture.
     private func waitForInput(_ token: Int) async -> Bool {
         for _ in 0..<8 {
-            guard token == generation else { return false }
+            guard token == generation, checkAccess() else { return false }
             if dragInputIsIdle() { return true }
             try? await Task.sleep(for:.milliseconds(100))
         }
@@ -258,27 +356,35 @@ final class Manager: ObservableObject {
                   let target = rows.first(where:{$0.id == move.target}) else { return }
             let pair = "\(move.source):\(move.target)"
             if !tried.insert(pair).inserted || tried.count > rows.count * 3 {
-                skipped.insert(source.id)
-                message = "\(source.name) could not be moved."
+                skip(source)
                 continue
             }
             if await drag(source,beside:target,left:move.left) {
                 try? await Task.sleep(for:.milliseconds(260))
             } else {
-                if !dragInputIsIdle() { deferredLayout = true }
-                return
+                guard generation == token, checkAccess() else { return }
+                if !dragInputIsIdle() { deferredLayout = true; return }
+                skip(source)
             }
         }
     }
 
+    private func setHidden(_ tile: Tile, _ hide: Bool) {
+        let live = Set(tiles.filter(\.running).map(\.id))
+        let dormant = BundleMigration.dormantAliases(hidden: hidden, live: live)
+        for (alias, owner) in dormant where owner == tile.id && hidden[alias] != nil {
+            hidden[alias] = hide ? tile.name : nil
+        }
+        hidden[tile.id] = hide ? tile.name : nil
+        defaults.set(hidden, forKey: "hidden")
+    }
+
     func toggle(_ tile: Tile) {
-        guard supported, !busy, !activeMenu else { return }
-        let adding = hidden[tile.id] == nil
-        if adding && !canManage { return }
-        hidden[tile.id] = adding ? tile.name : nil
-        defaults.set(hidden, forKey:"hidden")
-        if adding { paused = false; defaults.set(false,forKey:"paused") }
-        if paused { recover() } else { apply() }
+        guard checkAccess(), canManage, !busy, !activeMenu, hidden[tile.id] != nil else { return }
+        setHidden(tile, false)
+        if menuFailure?.owner == tile.id { menuFailure = nil }
+        failedOwners = failedOwners.filter { $0.value != tile.id }
+        if paused { refresh() } else { apply() }
     }
 
     func permissions() {
@@ -298,13 +404,17 @@ final class Manager: ObservableObject {
 
     func expand() {
         guard supported else { return }
-        divider.length = 1
+        if !services.isPreview { divider.length = 1 }
         folded = false
     }
 
     private func restore(_ item:Item, in all:[Item], fallback:Item) async {
         let previous = origins.last { $0.owner == item.key && $0.window == item.id }
-        let neighbor = all.first { $0.id == previous?.next && $0.visible && $0.id != dividerID }
+        let candidates = all.filter {
+            $0.id != item.id && $0.id != dividerID && $0.reachable(beside: fallback)
+        }
+        let anchor = previous?.neighbor(in: candidates.map { Slot($0.id, $0.key, left: false) })
+        let neighbor = candidates.first { $0.id == anchor }
         let destination = neighbor ?? fallback
         guard destination.visible, item.id != destination.id else { return }
         if await drag(item,beside:destination,left:true) {
@@ -327,8 +437,11 @@ final class Manager: ObservableObject {
         busy = false
         expand()
         message = reason
-        button.button?.toolTip = reason ?? "BarZen · Pause Hiding"
-        guard !origins.isEmpty, ZenPermissions.live.isTrusted else { finished?(); return }
+        menuFailure = nil
+        failedOwners.removeAll()
+        guard !services.isPreview else { finished?(); return }
+        button.button?.toolTip = reason ?? "BarZen · Hiding paused"
+        guard !origins.isEmpty, canManage, readAccess() else { finished?(); return }
         busy = true
         let token = generation
         schedule { [self] in
@@ -341,7 +454,7 @@ final class Manager: ObservableObject {
                       let item = all.first(where:{ $0.key == entry.owner && $0.id == entry.window }) else { continue }
                 await restore(item,in:all,fallback:handle)
             }
-            guard token == generation else { return }
+            guard token == generation, checkAccess() else { return }
             let now = Item.bar()
             origins.removeAll { saved in
                 !now.contains { $0.id == saved.window && $0.key == saved.owner && !$0.visible }
@@ -353,7 +466,7 @@ final class Manager: ObservableObject {
     }
 
     func resume() {
-        guard canManage, !busy else { return }
+        guard checkAccess(), canManage, !busy, !activeMenu else { return }
         layoutRecovery = LayoutRecovery()
         arrivals = ArrivalCheck()
         beginHiding()
@@ -366,15 +479,11 @@ final class Manager: ObservableObject {
     }
 
     func tick() {
-        guard supported, !busy, !activeMenu else { return }
-        let access = ZenPermissions.live.isTrusted
-        if trusted != access {
-            trusted = access
-            refresh()
-            if !access { recover("Check Accessibility access for BarZen.") }
-            else if !paused { apply() }
-            return
-        }
+        guard supported else { return }
+        let previous = trusted
+        checkAccess()
+        if previous != trusted { refresh() }
+        guard !services.isPreview, !busy, !activeMenu else { return }
         if !paused && canManage {
             guard dragInputIsIdle() else { return }
             if let deadline = retryAfter, ProcessInfo.processInfo.systemUptime < deadline { return }
@@ -391,13 +500,10 @@ final class Manager: ObservableObject {
             if let extra = item.extra { result[item.id] = extra.key }
         }
         let membershipChanged = ids != lastIDs || extras != lastExtras
+        reconcileFailures(rows)
         if membershipChanged {
             lastExtras = extras
             lastIDs = ids
-            if !skipped.isEmpty {
-                skipped.formIntersection(ids)
-                if skipped.isEmpty && !paused { message = nil }
-            }
             refresh()
         }
         if paused && layoutRecovery.waiting {
@@ -406,7 +512,7 @@ final class Manager: ObservableObject {
             if canManage, dragInputIsIdle(),
                let boundary = rows.first(where: { $0.id == dividerID }),
                let handle = rows.first(where: { $0.id == buttonID && $0.visible }),
-               boundary.frame.minX < handle.frame.minX {
+               abs(boundary.point.y - handle.point.y) < 5, boundary.frame.minX < handle.frame.minX {
                 let bar = placementRows(rows, boundary:boundary)
                 let left = leftArrivals(bar, boundary:boundary)
                 for item in left where item.eligible && item.visible && !arrivals.exhausted(item.id)
@@ -427,11 +533,12 @@ final class Manager: ObservableObject {
             return
         }
         let hiding = Set(hidden.keys)
+        let skipping = skipped
         let mismatch = rows.contains { item in
             guard abs(item.frame.midY - boundary.point.y) < 5 else { return false }
             let slot = Slot(item.id, item.key, left: item.frame.midX < boundary.frame.minX)
             return placementMismatch(slot, visible: folded && item.visible,
-                                     hiding: hiding, skipping: skipped)
+                                     hiding: hiding, skipping: skipping)
         }
         if mismatch || (membershipChanged && (!folded || ordering(rows) != nil)) {
             apply(keepFolded:true)
@@ -440,16 +547,22 @@ final class Manager: ObservableObject {
 
     // Treat an uncertain placement as a reason to leave the bar expanded.
     private func apply(keepFolded:Bool = false) {
-        guard !busy, !activeMenu else { return }
+        guard checkAccess(), !busy, !activeMenu else { return }
         guard canManage, !paused else { expand(); return }
+        guard !services.isPreview else { return }
         retryAfter = nil
         deferredLayout = false
-        if hidden.isEmpty && origins.isEmpty && !customLayout { expand(); return }
-        // An unrelated launch must not restart failed drags indefinitely.
-        // Explicit edits, resume and display changes grant a fresh attempt.
-        if !keepFolded { skipped.removeAll() }
+        // Explicit edits and resume grant a fresh attempt. A targeted retry
+        // or unrelated launch must leave other failures alone.
+        if !keepFolded { failedOwners.removeAll() }
+        if hidden.isEmpty && origins.isEmpty && !customLayout {
+            expand()
+            message = nil
+            refresh()
+            return
+        }
         busy = true
-        if skipped.isEmpty { message = nil }
+        message = nil
         button.button?.toolTip = "BarZen"
         let token = generation
         // A new icon or a display notification shouldn't briefly reveal all
@@ -493,8 +606,8 @@ final class Manager: ObservableObject {
 
     private func remember(_ item: Item, owner: String, in rows: [Item]) {
         if origins.contains(where: { $0.window == item.id && $0.owner == owner }) { return }
-        let next = rows.first { $0.visible && $0.frame.minX >= item.frame.maxX && $0.id != dividerID }
-        origins.append(Origin(owner:owner,window:item.id,next:next?.id))
+        let next = rows.first { $0.frame.minX >= item.frame.maxX && $0.id != dividerID && $0.reachable(beside: item) }
+        origins.append(Origin(owner:owner, window:item.id, next:next?.id, nextOwner:next?.key))
         defaults.synchronize()
     }
 
@@ -520,6 +633,7 @@ final class Manager: ObservableObject {
     }
 
     private func arrange(_ token: Int) async {
+        let startedFolded = folded
         var attempted = Set<UInt32>()
         var retrying = Set<UInt32>()
         var check = PlacementCheck()
@@ -529,11 +643,12 @@ final class Manager: ObservableObject {
         while token == generation {
             try? await Task.sleep(for:.milliseconds(240))
             guard await waitForInput(token) else { return }
-            guard ZenPermissions.live.isTrusted else { recover("Check Accessibility access for BarZen."); return }
+            guard checkAccess() else { return }
             let all = Item.bar()
+            reconcileFailures(all)
             guard let boundary = all.first(where: { $0.id == dividerID }),
                   let handle = all.first(where: { $0.id == buttonID }), handle.visible,
-                  boundary.frame.minX < handle.frame.minX else {
+                  abs(boundary.point.y - handle.point.y) < 5, boundary.frame.minX < handle.frame.minX else {
                 recover("Hold ⌘ and drag BarZen closer to the clock, then resume.", transientLayout:true); return
             }
             let bar = placementRows(all, boundary:boundary)
@@ -560,14 +675,17 @@ final class Manager: ObservableObject {
                 var missed = [Item]()
                 while true {
                     try? await Task.sleep(for:.milliseconds(300))
-                    guard token == generation else { return }
+                    guard token == generation, checkAccess() else { return }
                     let after = Item.bar()
                     let visible = Set(after.filter(\.visible).map(\.id))
                     let remaining = Set(after.map(\.id))
                     guard visible.contains(buttonID), kept.intersection(remaining).isSubset(of:visible) else {
-                        recover("The layout changed. All icons are visible.", transientLayout:true); return
+                        recover("Hiding paused because the layout changed.", transientLayout:true); return
                     }
-                    missed = after.filter { $0.visible && !skipped.contains($0.id) && hidden[$0.key ?? ""] != nil }
+                    missed = after.filter {
+                        $0.visible && abs($0.point.y - handle.point.y) < 5 &&
+                        failedOwners[$0.id] == nil && hidden[$0.key ?? ""] != nil
+                    }
                     guard let wall = after.first(where: { $0.id == dividerID }),
                           let target = missed.first, let owner = target.key else { break }
                     let rows = placementRows(after, boundary:wall) + after.filter { $0.id == buttonID }
@@ -579,21 +697,20 @@ final class Manager: ObservableObject {
                 }
                 guard token == generation else { return }
                 let late = missed.filter { !retrying.contains($0.id) }
-                if !late.isEmpty {
+                if !late.isEmpty && !startedFolded {
                     retrying.formUnion(late.map(\.id))
                     attempted.subtract(late.map(\.id))
                     expand()
                     continue
                 }
                 for item in missed {
-                    skipped.insert(item.id)
-                    message = "\(item.name) stayed in the menu bar."
+                    skip(item)
                 }
                 return
             case let .move(id,left):
                 guard let item = bar.first(where: { $0.id == id }),
                       let owner = item.key else {
-                    recover("Could not verify placement. All icons are visible."); return
+                    recover("Hiding paused. Could not verify placement."); return
                 }
                 // A held mouse prevents a Command-drag. Wait for the user's
                 // gesture to finish instead of consuming the retry budget.
@@ -637,13 +754,12 @@ final class Manager: ObservableObject {
                         }
                     }
                     if left {
-                        skipped.insert(id)
-                        message = "\(item.name) could not be moved and remains visible."
+                        skip(item)
                         origins.removeAll { $0.window == id && $0.owner == owner }
                         continue
                     }
                     if !reset { reset = true; attempted.removeAll(); resetDivider(); continue }
-                    recover("Could not restore an icon. All icons are visible.", transientLayout:true); return
+                    recover("Hiding paused. Could not restore an icon.", transientLayout:true); return
                 }
                 if !left {
                     await restore(item,in:all,fallback:handle)
@@ -658,46 +774,60 @@ final class Manager: ObservableObject {
                 let moved = await drag(item,beside:destination,left:true)
                 if !moved && generation == token {
                     // A held mouse or an unresponsive owner should not reveal other icons.
-                    if !ZenPermissions.live.isTrusted { recover("Check Accessibility access for BarZen."); return }
+                    guard checkAccess() else { return }
                     try? await Task.sleep(for:.milliseconds(300))
                 }
             }
         }
     }
 
-    func open(_ id: UInt32, right: Bool = false) {
-        guard !busy, !activeMenu, canManage,
-              let original = Item.bar().first(where: { $0.id == id }), let key = original.key,
-              hidden[key] != nil else { return }
+    func open(_ id: UInt32, owner: String, right: Bool = false) {
+        guard checkAccess(), !busy, !activeMenu, canManage, hidden[owner] != nil,
+              !services.isPreview else { return }
+        menuFailure = nil
+        guard let original = Item.bar().first(where: { $0.id == id && $0.key == owner }) else {
+            refresh()
+            message = "This menu changed. Choose an available icon."
+            return
+        }
         activeMenu = true
         closePanel()
         let token = generation
         schedule { [self] in
-            defer { if generation == token { activeMenu = false } }
-            guard await waitForInput(token) else { return }
+            var failure: String? = "Couldn’t open menu"
+            defer {
+                if token == generation {
+                    activeMenu = false
+                    if let failure {
+                        menuFailure = MenuFailure(owner: owner, window: id, secondary: right, reason: failure)
+                        showFailure()
+                    }
+                }
+            }
+            guard await waitForInput(token), checkAccess() else { return }
             let all = Item.bar()
             guard generation == token,
-                  let item = all.first(where: { $0.id == id && $0.pid == original.pid && $0.key == key }),
+                  let item = all.first(where: { $0.id == id && $0.pid == original.pid && $0.key == owner }),
                   let handle = all.first(where: { $0.id == buttonID && $0.visible }) else { return }
             let borrowed = folded && !item.visible
             if !item.visible {
-                guard await drag(item, beside:handle, left:true) else { return }
+                guard !paused, await drag(item, beside:handle, left:true) else { return }
             }
             if let target = await settled(item, visible:true, token:token) {
                 let before = target.openWindows()
+                guard checkAccess(), generation == token else { return }
                 let pressed = !right && target.pressAccessible()
                 if pressed || target.press(right:right) {
+                    failure = nil
                     await waitForClose(target, before:before, token:token)
-                } else {
-                    message = "Could not open the menu. Try again."
                 }
-            } else if generation == token {
-                message = "There is no room to show the icon."
+            } else {
+                failure = "Not enough space"
             }
             guard generation == token, borrowed, folded else { return }
             guard await waitForInput(token) else { return }
             let rows = Item.bar()
-            guard let source = rows.first(where: { $0.id == id && $0.pid == original.pid && $0.key == key }) else { return }
+            guard let source = rows.first(where: { $0.id == id && $0.pid == original.pid && $0.key == owner }) else { return }
             if let divider = rows.first(where: { $0.id == dividerID }) {
                 if source.frame.maxX <= divider.frame.minX { return }
                 if await drag(source, beside:divider, left:true),
@@ -716,18 +846,14 @@ final class Manager: ObservableObject {
             let rows = Item.bar()
             guard let live = rows.first(where:{ $0.id == item.id && $0.pid == item.pid && $0.key == item.key }) else { return nil }
             if live.visible == visible {
-                if visible && screenContains(live.point) { return live }
+                if visible, let handle = rows.first(where: { $0.id == buttonID }),
+                   live.reachable(beside: handle) { return live }
                 if !visible, let boundary = rows.first(where:{ $0.id == dividerID }),
                    live.frame.maxX <= boundary.frame.minX { return live }
             }
             try? await Task.sleep(for:.milliseconds(25))
         }
         return nil
-    }
-
-    private func screenContains(_ point: CGPoint) -> Bool {
-        guard let top = NSScreen.screens.first?.frame.maxY else { return false }
-        return NSScreen.screens.contains { $0.frame.contains(CGPoint(x:point.x,y:top-point.y)) }
     }
 
     private func waitForClose(_ target:Item, before:Set<UInt32>, token:Int) async {
