@@ -67,7 +67,7 @@ Existing installations use the original signed feed and bundle ID. Quit the olde
 
 ### Release automation
 
-A protected push to `main` runs the [release workflow](ci/README.md). It builds a patch from the latest public tag, signs and notarizes the app and disk image, verifies both update channels and checks the uploaded draft before publication. Use the manual signing rehearsal in the guide to exercise the same pipeline without publishing.
+Releases are explicit. Follow the [release workflow](ci/README.md) to rehearse a signed and notarized build, then publish the same verified files. Merging into `main` does not publish an update.
 
 For a local rehearsal, run `./release.py patch` on a clean feature branch with the existing Sparkle key. To submit a local candidate to Apple without publishing, set `SIGN_IDENTITY` to the full Developer ID Application identity and `NOTARY_PROFILE` to the name of a local notarytool Keychain profile, then run `./release.py patch --notarize`. The script verifies the stapled DMG before generating the checksum and Sparkle signatures. Keep local artifacts in `dist/releases/`. The legacy local publication command requires direct branch updates and is incompatible with protected main.
 

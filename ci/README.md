@@ -1,7 +1,5 @@
 # Releasing from protected main
 
-The release path starts disabled. A maintainer enables it only after a successful signed rehearsal. Once enabled, any accepted push to main, including a documentation change, can produce a public patch. Review workflows, scripts, source and dependency changes as release-critical. Keep write access restricted and protect the maintainer account with a passkey or strong two-factor authentication.
-
 ## One-time setup
 
 1. Require a PR, resolved conversations and the three existing GitHub Actions matrix checks on main, including for administrators. Disable force pushes, deletion and direct pushes. For a solo maintainer zero external approvals allows merging your own PR. Require independent review if other people gain write access.
@@ -50,16 +48,20 @@ Use the exact `sparkleSigningAccount` in ZenApp.json. Never generate a replaceme
 )
 ~~~
 
-## Rehearsal and activation
+## Manual release
 
-1. Merge the reviewed workflow via PR with automation disabled. From Actions, manually run the build workflow on main and select **Sign and verify main without publishing**. This submits a real DMG to Apple. Manual dispatch never publishes.
-2. Check the candidate version, signing identity, notarization, Gatekeeper assessment, architectures and both Sparkle signatures. Inspect the verified artifact. Test the first upgrade with disposable data on a dedicated Mac. The old bundle ID requires a one-time manual install.
-3. To allow future merges to publish, set the **repository variable** `ZEN_AUTO_RELEASE` to `true` under Settings → Secrets and variables → Actions → Variables. Do not set it on the environment. Delete the variable to stop future releases. Cancel any already running release separately.
-4. Merge a normal PR. The build matrix must pass. A fresh macOS runner packages the tested commit without secrets. The caller explicitly forwards only the seven required secret names. Only the signing job selects the release environment. Its runner checks the archive hash and Apple Developer ID G2 fingerprint, imports the intermediate and signing identity into a temporary keychain, signs nested code, submits the DMG, staples the ticket, checks Gatekeeper and signs the update. Only the final Ubuntu job gets write permission. It verifies the manifest digest and the four draft asset digests before publishing.
+A merge never publishes an app. Pull requests exercise all supported CI platforms. A release reuses the successful checks only when the Git tree of each tested checkout matches the current protected main. Otherwise it runs the full matrix. No PR archive is used to build the app.
 
-## Versions and recovery
+1. Open Actions and run the build workflow on main. Select **rehearse**, the desired patch, minor or major increment, and the latest stable tag including its v prefix. For unattended use supply the expected main SHA. The default **test** operation has no release authority.
+2. Confirm the signing job passed. Rehearsal builds a fresh archive, verifies the digest on an isolated signing Mac, notarizes the disk image, checks Gatekeeper and signs the feed and update. It does not publish. Record the run ID from the Actions URL.
+3. Run **publish** with that ID, the same main commit, previous tag and bump. A Linux job checks the successful signing run and manifest, verifies the four draft assets and promotes the rehearsed files. It refuses stale commits, changed tags, existing drafts or releases, mismatched versions and expired artifacts.
+4. Confirm the public tag, checksum, stapled ticket, Gatekeeper assessment, Sparkle signatures and website links. A new release requires a new commit.
 
-- The latest stable release tag is authoritative. Each new release increments its patch and the corresponding Sparkle build number relative to the frozen legacy feed. The release checkout changes its Info.plist in temporary storage. Tags point to the tested commit. The source plist stays at its development baseline. Review the version policy before changing the major or minor series.
-- The old signed appcast.xml is preserved byte for byte. The packaged app uses appcast-v2.xml on the same repository with the existing product key. Keep the older releases and redirect available. The two feeds target different bundle IDs.
-- Releases are serialized. A newer main SHA supersedes a pending older one. Re-running a published SHA, a conflicting tag, changed main, missing credentials, an invalid signature or an unexpected file stops publication. Check Apple history before resubmitting after a timeout. Inspect any existing draft manually. Never force a tag, replace a key or overwrite a published asset. Use **Re-run all jobs** for a clean retry before a draft exists.
-- Run `python3 -B Tests/test_delivery.py` and `python3 -B Tests/test_release.py` for local policy tests. Signing jobs never run untrusted PR builds. A malicious change merged into the release workflow could still access environment secrets. Rotate affected credentials if a maintainer account or release job is compromised.
+The legacy signed feed stays frozen. The new bundle uses appcast-v2.xml and its existing signing key. Marketing versions increase independently per app. Sparkle builds preserve the previous patch sequence, reserving 1,000 patch slots per minor and 1,000 minors per major. No version commit is needed.
+
+## Recovery
+
+- Re-run failed jobs for runner shortages. Signing reuses the exact uploaded candidate ID and digest. Inspect Apple submission history before repeating a timed-out submission.
+- Publish only a successful rehearsal of the same SHA. The artifact expires after seven days. If absent, rehearse again. If a draft or tag exists, inspect it before recovery. Never force a tag or overwrite a published asset.
+- For a regression, merge a fix or revert and ship a higher version. Do not downgrade the feed.
+- Run the two local suites with `python3 -B Tests/test_delivery.py` and `python3 -B Tests/test_release.py`. Keep the app check and release workflow pinned to the same reviewed zen-workflows commit.

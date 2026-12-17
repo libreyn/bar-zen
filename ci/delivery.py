@@ -34,10 +34,17 @@ def baseline():
 def candidate(previous):
     base, build = baseline()
     check(previous.startswith("v"), "Expected a release tag")
-    version = r.next_version(previous[1:], "patch")
-    check(version.rsplit(".", 1)[0] == base.rsplit(".", 1)[0], "Review the new version series")
-    delta = int(version.split(".")[-1]) - int(base.split(".")[-1])
-    check(delta > 0, "Refuse a version rollback")
+    bump = os.environ.get("ZEN_BUMP", "patch")
+    check(bump in {"patch", "minor", "major"}, "Invalid release increment")
+    version = r.next_version(previous[1:], bump)
+
+    def rank(value):
+        major, minor, patch = map(int, value.split("."))
+        check(major < 1000 and minor < 1000 and patch < 1000, "Version out of range")
+        return major * 1_000_000 + minor * 1_000 + patch
+
+    delta = rank(version) - rank(base)
+    check(rank(previous[1:]) >= rank(base) and delta > 0, "Refuse a version rollback")
     p = r.info(ROOT)
     check(p["CFBundleIdentifier"] == SPEC["bundleID"] and SPEC["repository"] == r.REPO,
           "Unexpected application identity")
@@ -49,7 +56,9 @@ def candidate(previous):
 
 def assert_origin(repo, ref, event, publish=False):
     check(repo == r.REPO and ref == "refs/heads/main", "Release restricted to upstream main")
-    check(event == "push" or (event == "workflow_dispatch" and not publish), "Wrong event")
+    check(event == "workflow_dispatch", "Manual dispatch required")
+    if publish:
+        check(os.environ.get("ZEN_OPERATION") == "publish", "Publication disabled")
 
 
 def guard(publish=False):
@@ -57,17 +66,24 @@ def guard(publish=False):
     assert_origin(e["GITHUB_REPOSITORY"], e["GITHUB_REF"], e["GITHUB_EVENT_NAME"], publish)
     sha = e["GITHUB_SHA"]
     check(re.fullmatch("[a-f0-9]{40}", sha) and r.git("rev-parse", "HEAD") == sha, "Wrong checkout")
+    check(e.get("ZEN_EXPECTED_SHA", sha) == sha, "Unexpected target commit")
     branch = r.api("branches/main")
     check(branch["protected"], "Restore protection on main before a release")
     check(branch["commit"]["sha"] == sha, "A newer main commit superseded this run")
     return sha
 
 
-def plan():
+def current_release():
     sha = guard()
     previous = r.api("releases/latest")["tag_name"]
-    p = candidate(previous)
+    check(os.environ["ZEN_PREVIOUS"] == previous, "Release changed since dispatch")
     check(r.api("commits/" + previous)["sha"] != sha, "Commit already published")
+    return sha, previous
+
+
+def plan():
+    sha, previous = current_release()
+    p = candidate(previous)
     print(f"Preparing {r.APP} {p[r.VERSION]} ({p[r.BUILD]}) from {sha}")
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         print(f"previous={previous}", file=out)
@@ -136,6 +152,36 @@ def draft_ok(draft, tag, sha, expected):
           "GitHub draft asset verification failed")
 
 
+def signed_artifact(sha, run_id):
+    check(re.fullmatch(r"[1-9][0-9]*", run_id), "Invalid rehearsal ID")
+    path = "actions/runs/" + run_id
+    run = r.api(path)
+    check(run["event"] == "workflow_dispatch" and run["head_sha"] == sha
+          and run["head_branch"] == "main" and run["head_repository"]["full_name"] == r.REPO
+          and run["path"] == ".github/workflows/build.yml" and run["conclusion"] == "success",
+          "Expected a successful manual run of this commit on main")
+    jobs = r.api(path + "/jobs?per_page=100")["jobs"]
+    check(any(j["name"] == "deliver / sign" and j["conclusion"] == "success" for j in jobs),
+          "No successful signing job")
+    artifacts = r.api(path + "/artifacts?per_page=100")["artifacts"]
+    prefix = f"verified-{run['run_attempt']}-"
+    matches = [a for a in artifacts if a["name"].startswith(prefix) and not a["expired"]]
+    check(len(matches) == 1, "Expected one current, unexpired signed artifact")
+    item = matches[0]
+    digest = item["name"][len(prefix):]
+    check(re.fullmatch("[a-f0-9]{64}", digest), "Invalid manifest digest")
+    return int(item["id"]), digest
+
+
+def promotion():
+    sha = guard(publish=True)
+    current_release()
+    artifact, digest = signed_artifact(sha, os.environ["ZEN_REHEARSAL"])
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print(f"artifact={artifact}", file=out)
+        print(f"digest={digest}", file=out)
+
+
 def publish(previous, folder):
     sha = guard(publish=True)
     p = candidate(previous)
@@ -167,6 +213,8 @@ if __name__ == "__main__":
     tmp = Path(os.environ["RUNNER_TEMP"])
     if action == "plan":
         plan()
+    elif action == "before-sign":
+        check(current_release()[1] == previous, "Release changed since packaging")
     elif action == "prepare":
         prepare(previous, tmp / "unsigned")
     elif action == "filename":
@@ -182,6 +230,8 @@ if __name__ == "__main__":
             print(f"digest={digest}", file=out)
     elif action == "verify":
         verify_set(tmp / "final", candidate(previous))
+    elif action == "promotion":
+        promotion()
     elif action == "publish":
         publish(previous, tmp / "final")
     else:
