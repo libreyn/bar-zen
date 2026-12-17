@@ -16,13 +16,14 @@ struct SavedLayout: Codable, Equatable {
     }
 
     // Require every sibling of a hidden app to be behind the folded boundary.
-    // Missing apps keep their preferences but cannot prove a new layout.
-    func matches(_ slots: [Slot], visible: Set<UInt32>, folded: Bool) -> Bool {
+    // Ignore only saved owners that have never appeared in this session.
+    func matches(_ slots: [Slot], visible: Set<UInt32>, folded: Bool,
+                 dormant: Set<String> = []) -> Bool {
         let owners = Set(slots.compactMap(\.owner))
         let aliases = BundleMigration.dormantAliases(hidden: hidden, live: owners)
         var required = Set(hidden.keys)
         if custom { required.formUnion(order.filter { $0 != "barzen:handle" }) }
-        guard required.allSatisfy({ owners.contains(aliases[$0] ?? $0) }),
+        guard required.allSatisfy({ owners.contains(aliases[$0] ?? $0) || dormant.contains($0) }),
               folded == !hidden.isEmpty else { return false }
         for slot in slots {
             guard let owner = slot.owner else {
@@ -62,7 +63,8 @@ extension Manager {
     func rememberVerified(_ slots: [Slot], visible: Set<UInt32>, ordered: Bool) {
         guard canManage, !paused, !busy, !activeMenu, failedOwners.isEmpty, ordered,
               currentLayout != verifiedLayout,
-              currentLayout.matches(slots, visible: visible, folded: folded),
+              currentLayout.matches(slots, visible: visible, folded: folded,
+                                    dormant: absentAtLaunch ?? []),
               let data = try? JSONEncoder().encode(currentLayout) else { return }
         verifiedLayout = currentLayout
         defaults.set(data, forKey: "verifiedLayout")

@@ -75,7 +75,7 @@ For a local rehearsal, run `./release.py patch` on a clean feature branch with t
 
 Press **Control + Option + Command + H** to expand the bar and pause hiding. Choose **Resume Hiding** to resume. If an older version paused hiding after a display change, choose **Resume Hiding** once after updating. If the shortcut is unavailable, free it up and choose **Retry**. Losing Accessibility access also pauses hiding. After restoring access, choose **Resume Hiding**. You can edit your layout while paused with access enabled. The changes take effect when you resume. Use one menu bar manager at a time.
 
-When BarZen verifies a layout, it saves one local copy of the hidden selections and icon order. If a change fails or you pause with unsaved placement changes, choose **Restore Last Working Layout…** and confirm. This keeps your pause state and other settings. Missing apps, incomplete placements and failed moves cannot replace the copy.
+When BarZen verifies a layout, it saves one local copy of the hidden selections and icon order. If a change fails or you pause with unsaved placement changes, choose **Restore Last Working Layout…** and confirm. This keeps your pause state and other settings. Apps already offline at launch keep their saved slots. If an active app disappears or a move fails, BarZen keeps the previous copy.
 
 The divider belongs to BarZen and disappears if the process exits. After an unexpected exit, reopen BarZen to start paused and attempt to return previously moved items to their neighbors. Screen space, missing apps and changed window IDs can prevent exact restoration. Hold Command and drag items in the menu bar to adjust positions manually.
 

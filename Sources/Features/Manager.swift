@@ -80,6 +80,22 @@ final class Manager: ObservableObject {
     }
     var lastExtras = [UInt32:String]()
     var lastIDs = Set<UInt32>()
+    private(set) var absentAtLaunch: Set<String>?
+
+    // A dormant preference can survive an upgrade for months. Once the app
+    // appears, a later disappearance must block verification for this session.
+    func observeOwners(_ owners: Set<String>) {
+        guard canManage, !owners.isEmpty else { return }
+        if absentAtLaunch == nil {
+            let saved = Set(hidden.keys).union(order).subtracting([handleKey])
+            absentAtLaunch = saved.filter { key in
+                guard let verifiedLayout else { return true }
+                return verifiedLayout.hidden[key] == hidden[key] &&
+                    (verifiedLayout.order.contains(key) || verifiedLayout.hidden[key] != nil)
+            }
+        }
+        absentAtLaunch?.subtract(owners)
+    }
     @Published var emergencyAvailable = true
     var buttonID: UInt32 { UInt32(clamping: button.button?.window?.windowNumber ?? 0) }
     var dividerID: UInt32 { UInt32(clamping: divider.button?.window?.windowNumber ?? 0) }
@@ -188,6 +204,7 @@ final class Manager: ObservableObject {
             menuFailure = nil
         }
         let groups = Dictionary(grouping:items) { $0.key! }
+        observeOwners(Set(groups.keys))
         let dormant = BundleMigration.dormantAliases(hidden: hidden, live: Set(groups.keys))
         var ids = Set(groups.keys).union(hidden.keys).subtracting(dormant.keys)
         ids.insert(handleKey)

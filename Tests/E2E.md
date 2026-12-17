@@ -127,7 +127,7 @@ Separately, use a narrow or notched test display where the borrowed checkmark ca
 
 ### BZ-011 · Restore a verified layout
 
-On a disposable profile, hide the checkmark, leave the diamond visible and verify all managed apps are running and correctly placed. Reopen Layout after ten seconds. Choose **Pause Hiding**, swap the hidden selections and change icon size. Relaunch the same build. Confirm the edits persist and hiding stays paused. Cancel **Restore Last Working Layout…** once and check nothing changes. Confirm it next time. Only the original selections and order should return. Resume once and confirm the actual bar matches within 15 seconds. Restore both probes and size.
+On a disposable profile, hide the checkmark, leave the diamond visible and verify all running managed apps are correctly placed. Keep one unrelated saved app offline from launch and confirm its slot survives restoration. Reopen Layout after ten seconds. Choose **Pause Hiding**, swap the hidden selections and change icon size. Relaunch the same build. Confirm the edits persist and hiding stays paused. Cancel **Restore Last Working Layout…** once and check nothing changes. Confirm it next time. Only the original selections and order should return. Resume once and confirm the actual bar matches within 15 seconds. Restore both probes and size.
 
 Repeat BZ-008 with the diamond visible. After returning, pause and check its relative position if the neighbor is still identifiable. For an authorized upgrade run, begin with a preconfigured older build and verify the same selections and pause state after the upgrade. Check for duplicate tiles when only one version of a migrated utility is running. Record upgrade and display coverage separately.
 

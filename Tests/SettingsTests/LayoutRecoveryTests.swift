@@ -225,6 +225,32 @@ final class LayoutRecoveryTests: XCTestCase {
         XCTAssertTrue(model.hidden.isEmpty)
     }
 
+    @MainActor func testDormantPreferencesDoNotDisableRecoveryForActiveApps() throws {
+        let model = try fixture()
+        model.customLayout = true
+        model.hidden["d"] = "Unavailable"
+        model.order += ["d", "offline", model.handleKey]
+        model.observeOwners(["a", "b", "c"])
+        let original = model.currentLayout
+        model.rememberVerified(slots, visible: [4], ordered: true)
+        XCTAssertEqual(SavedLayout.load(model.defaults), original)
+        model.observeOwners(["a", "b", "c", "d"])
+        model.observeOwners(["a", "b", "c"])
+        model.order.reverse()
+        model.rememberVerified(slots, visible: [4], ordered: true)
+        XCTAssertEqual(SavedLayout.load(model.defaults), original)
+    }
+
+    @MainActor func testNewlyMissingHiddenSelectionCannotReplaceSnapshotAfterRelaunch() throws {
+        let model = try fixture()
+        let original = model.currentLayout
+        model.rememberVerified(slots, visible: [4], ordered: true)
+        model.hidden["d"] = "Unavailable"
+        model.observeOwners(["a", "b", "c"])
+        model.rememberVerified(slots, visible: [4], ordered: true)
+        XCTAssertEqual(SavedLayout.load(model.defaults), original)
+    }
+
     @MainActor func testMissingVisibleOwnerCannotVerifyCustomOrder() throws {
         let model = try fixture()
         model.customLayout = true
