@@ -34,11 +34,11 @@ class DeliveryTests(unittest.TestCase):
         self.assertTrue(self.p["SUFeedURL"].endswith("/latest/download/appcast-v2.xml"))
         self.assertNotEqual(d.SPEC["sparkleSigningAccount"], self.p["CFBundleIdentifier"])
         self.assertEqual(self.p["SUPublicEDKey"], r.info(r.ROOT)["SUPublicEDKey"])
-        for invalid in ["v0.0.0", "v9.0.0", "latest", "v1.2.3\n", "v1.2.3-beta"]:
+        for invalid in ["v0.0.0", "v1000.0.0", "latest", "v1.2.3\n", "v1.2.3-beta"]:
             with self.assertRaises(ValueError):
                 d.candidate(invalid)
 
-    def test_only_push_to_upstream_main_can_publish(self):
+    def test_only_explicit_dispatch_can_publish(self):
         for repo, ref, event in [
             ("fork/app", "refs/heads/main", "push"),
             (r.REPO, "refs/tags/main", "push"),
@@ -49,11 +49,14 @@ class DeliveryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 d.assert_origin(repo, ref, event, publish=True)
         d.assert_origin(r.REPO, "refs/heads/main", "workflow_dispatch")
-        d.assert_origin(r.REPO, "refs/heads/main", "push", publish=True)
+        with self.assertRaises(ValueError):
+            d.assert_origin(r.REPO, "refs/heads/main", "push", publish=True)
+        with patch.dict(os.environ, ZEN_OPERATION="publish"):
+            d.assert_origin(r.REPO, "refs/heads/main", "workflow_dispatch", publish=True)
 
     def test_main_must_be_protected_and_current(self):
         with patch.dict(os.environ, GITHUB_REF="refs/heads/main", GITHUB_REPOSITORY=r.REPO,
-                        GITHUB_EVENT_NAME="push", GITHUB_SHA=self.sha), \
+                        GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_SHA=self.sha), \
                 patch.object(r, "git", return_value=self.sha), patch.object(r, "api") as api:
             for protected, sha in [(False, self.sha), (True, "2" * 40)]:
                 api.return_value = {"protected": protected, "commit": {"sha": sha}}
@@ -61,9 +64,9 @@ class DeliveryTests(unittest.TestCase):
                     d.guard()
 
     def test_retry_must_still_target_an_unpublished_commit(self):
-        with patch.object(d, "guard", return_value=self.sha), patch.object(r, "api") as api:
+        with patch.dict(os.environ, ZEN_PREVIOUS=self.previous), patch.object(d, "guard", return_value=self.sha), patch.object(r, "api") as api:
             api.side_effect = [{"tag_name": self.previous}, {"sha": "0" * 40},
-                               {"tag_name": self.tag}, {"sha": self.sha}]
+                               {"tag_name": self.previous}, {"sha": self.sha}]
             self.assertEqual(d.current_release(), (self.sha, self.previous))
             with self.assertRaisesRegex(ValueError, "already published"):
                 d.current_release()
@@ -127,30 +130,44 @@ class DeliveryTests(unittest.TestCase):
     def test_pinned_actions_and_job_boundaries(self):
         wf = r.ROOT / ".github/workflows"
         caller = (wf / "build.yml").read_text()
-        release = (wf / "release.yml").read_text()
-        for line in (caller + release).splitlines():
-            if "uses: actions/" in line:
-                self.assertRegex(line, r"@[a-f0-9]{40} ")
-        prepare, rest = release.split("\n  sign:\n")
-        signing, publish = rest.split("\n  publish:\n")
-        self.assertIn("environment: release", signing)
-        self.assertNotIn("contents: write", prepare + signing)
-        unprivileged, delivery = caller.split("\n  deliver:\n")
-        self.assertNotIn("secrets.", prepare + publish + unprivileged)
-        self.assertNotIn("environment: release", prepare + publish + caller)
-        keys = {"APPLE_P12_BASE64", "APPLE_P12_PASSWORD", "APPLE_TEAM_ID",
-                "ASC_KEY_BASE64", "ASC_KEY_ID", "ASC_ISSUER_ID", "SPARKLE_PRIVATE_KEY"}
-        passed = delivery.split("    secrets:\n")[1].split("    with:\n")[0]
-        expected = {key + ": ${{ secrets." + key + " }}" for key in keys}
-        self.assertEqual({line.strip() for line in passed.splitlines()}, expected)
-        self.assertEqual({line.strip() for line in signing.splitlines() if "secrets." in line}, expected)
-        declared = prepare.split("    secrets:\n")[1].split("    inputs:\n")[0]
-        self.assertEqual(set(declared.split("        required: true\n")), {""} | {"      " + k + ":\n" for k in keys})
-        self.assertIn("github.event_name == 'push'", publish)
-        self.assertIn("vars.ZEN_AUTO_RELEASE == 'true'", publish)
-        self.assertIn(r.REPO, caller)
+        refs = re.findall(r"uses: thezensuite/zen-workflows/[^@]+@([0-9a-f]{40})", caller)
+        self.assertEqual(len(refs), 2)
+        self.assertEqual(refs[0], refs[1])
+        self.assertNotIn("push:", caller)
         self.assertNotIn("pull_request_target", caller)
         self.assertNotIn("secrets: inherit", caller)
+        unprivileged, delivery = caller.split("\n  deliver:\n")
+        self.assertNotIn("secrets.", unprivileged)
+        self.assertIn("github.event_name == 'workflow_dispatch'", delivery)
+        self.assertIn("needs.validate.result == 'success'", delivery)
+        self.assertIn(r.REPO, delivery)
+        self.assertEqual(delivery.count("secrets."), 7)
+
+    def test_promote_only_the_current_signed_artifact(self):
+        run = dict(event="workflow_dispatch", head_sha=self.sha, head_branch="main",
+                   head_repository={"full_name": r.REPO}, path=".github/workflows/build.yml",
+                   conclusion="success", run_attempt=2)
+        signing = dict(name="deliver / sign", conclusion="success")
+        item = dict(id=3, name="verified-2-" + "a" * 64, expired=False)
+
+        def lookup():
+            replies = [run, {"jobs": [signing]}, {"artifacts": [item]}]
+            with patch.object(r, "api", side_effect=replies):
+                return d.signed_artifact(self.sha, "42")
+
+        self.assertEqual(lookup(), (3, "a" * 64))
+        for obj, change in [(run, dict(event="pull_request")), (run, dict(head_sha="0" * 40)),
+                            (run, dict(conclusion="failure")), (signing, dict(conclusion="skipped")),
+                            (item, dict(expired=True)), (item, dict(name="verified-1-" + "b" * 64))]:
+            with patch.dict(obj, change), self.assertRaises(ValueError):
+                lookup()
+
+    def test_semantic_build_order(self):
+        numbers = []
+        for bump in ["patch", "minor", "major"]:
+            with patch.dict(os.environ, ZEN_BUMP=bump):
+                numbers.append(int(d.candidate(self.previous)[r.BUILD]))
+        self.assertTrue(self.build < numbers[0] < numbers[1] < numbers[2])
 
 
 class ReuseTests(unittest.TestCase):
@@ -208,23 +225,13 @@ class ReuseTests(unittest.TestCase):
         workflows = r.ROOT / ".github/workflows"
         build = (workflows / "build.yml").read_text()
         self.assertEqual(set(re.findall(r"runner: ([\w-]+), major:", build)), reuse.RUNNERS)
-        self.assertIn("push:\n    branches: [main]\n  pull_request:", build)
+        self.assertIn("  pull_request:", build)
         self.assertIn("github.event.pull_request.number || 0", build)
         self.assertIn("steps.source.outputs.tree", build)
         self.assertIn("needs.reuse.outputs.verified != 'true'", build)
         self.assertIn("needs.reuse.result == 'success' && needs.reuse.outputs.verified == 'true'", build)
-        release = (workflows / "release.yml").read_text()
-        prepare, rest = release.split("\n  sign:\n")
-        sign, publish = rest.split("\n  publish:\n")
-        self.assertLess(sign.index("ci/delivery.py before-sign"), sign.index("run: ci/sign.sh"))
-        for producer, consumer, job in [(prepare, sign, "prepare"), (sign, publish, "sign")]:
-            self.assertIn("artifact: ${{ steps.upload.outputs.artifact-id }}", producer)
-            self.assertIn("retention-days: 7", producer)
-            download = consumer.split("actions/download-artifact@", 1)[1].split("\n      - ", 1)[0]
-            self.assertIn("artifact-ids: ${{ needs." + job + ".outputs.artifact || '0' }}", download)
-            self.assertNotIn("github.run_attempt", download)
-            self.assertIn("needs." + job + ".outputs.digest", consumer)
-            self.assertIn("actions: read", consumer)
+        self.assertIn("inputs.operation == 'publish' && inputs.rehearsal != ''", build)
+        self.assertIn("inputs.expected_sha || github.sha", build)
 
 
 if __name__ == "__main__":

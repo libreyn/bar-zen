@@ -41,7 +41,7 @@ def verified_run(sha, tree):
 
 def main():
     try:
-        sha = d.guard(publish=True)
+        sha = d.guard()
         run = verified_run(sha, r.git("rev-parse", "HEAD^{tree}"))
     except (subprocess.CalledProcessError, ValueError, KeyError, TypeError) as exc:
         print(f"PR evidence unavailable ({type(exc).__name__}). Running all checks.", file=sys.stderr)
