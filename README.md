@@ -26,6 +26,8 @@ Move selected menu bar apps into a compact panel and open their own menus from t
 4. Right-click BarZen and choose **Settings…**, or click the sliders in its popover. The separate settings window always opens on **Layout**. Drag icons between **Menu Bar** and **Hidden**, or right-click an icon to move it. Drop onto a neighbor to reorder. The BarZen button stays in the menu bar and can be used as an ordering reference. Click the status icon to open the hidden grid.
 5. Click a tile to open its app’s menu. Right-click for secondary actions, individual items and **Restore to Menu Bar** to put the app back. Drag tiles within the panel to reorder them.
 
+**Find an icon** — Open the panel and start typing a name. Use ↑ or ↓ to select a running match and Return to open its menu. Delete the search text to see and rearrange all icons again. Escape closes the panel and clears the search. Searches stay in the current panel and are never saved.
+
 Adjust icon size in **Layout**. Open **System** for login, Accessibility and updates. Press Esc to dismiss the panel. Relaunch BarZen from Finder to reopen it if its icon is out of reach.
 
 ## Updates
