@@ -85,7 +85,12 @@ final class PanelSearchTests: XCTestCase {
         let selectAll = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
             modifierFlags: .command, timestamp: 0, windowNumber: panel.windowNumber, context: nil,
             characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
-        XCTAssertTrue(panel.performKeyEquivalent(with: selectAll))
+        XCTAssertTrue(Controller.selectAllSearchText(selectAll, in: panel))
+        editor.setSelectedRange(NSRange(location: 4, length: 0))
+        let localized = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: .command, timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+            characters: "a", charactersIgnoringModifiers: String(UnicodeScalar(0x3141)!), isARepeat: false, keyCode: 0))
+        XCTAssertTrue(Controller.selectAllSearchText(localized, in: panel))
         XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 4))
         editor.deleteBackward(nil)
         XCTAssertEqual(query, "")

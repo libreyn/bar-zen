@@ -39,6 +39,8 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
         model.retryShortcut = { [weak self] in self?.registerRecoveryShortcut() }
         registerRecoveryShortcut()
         escape = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
+            if let panel = self?.panel, panel.isKeyWindow,
+               Self.selectAllSearchText(event, in: panel) { return nil }
             if self?.panel.isKeyWindow == true && ZenStatusMenu.isSettingsShortcut(event) {
                 self?.openSettings()
                 return nil
@@ -67,6 +69,18 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
             model.defaults.set(true,forKey:"welcomed")
             present()
         }
+    }
+
+    // A nonactivating panel cannot rely on an application Edit menu.
+    static func selectAllSearchText(_ event: NSEvent, in panel: ZenPanel) -> Bool {
+        guard event.type == .keyDown,
+              event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
+              let field = panel.initialFirstResponder as? PanelSearchInput.Field,
+              let editor = field.currentEditor(), panel.firstResponder === editor else { return false }
+        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        guard key == "a" || (event.keyCode == kVK_ANSI_A && key.first?.isASCII != true) else { return false }
+        editor.selectAll(nil)
+        return true
     }
 
     private func registerRecoveryShortcut() {
