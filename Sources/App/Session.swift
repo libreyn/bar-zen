@@ -1,4 +1,5 @@
 import ZenModule
+import Sparkle
 import ZenCompatibility
 import ZenUI
 import ZenSystem
@@ -12,6 +13,7 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
     let context: ZenModuleContext
     private var handler: ZenHotKeyHandler?
     private var active = false
+    private var updateRestart = false
 
     init(context: ZenModuleContext) {
         self.context = context
@@ -64,6 +66,8 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
             name:NSWorkspace.didWakeNotification,object:nil)
         NotificationCenter.default.addObserver(self,selector:#selector(screenChange),
             name:NSApplication.didChangeScreenParametersNotification,object:nil)
+        NotificationCenter.default.addObserver(self, selector:#selector(willRestart),
+                                               name:.SUUpdaterWillRestart, object:nil)
         model.refresh()
         if !model.defaults.bool(forKey:"welcomed") || model.paused {
             model.defaults.set(true,forKey:"welcomed")
@@ -113,6 +117,8 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
             .onDisappear { self.model.editing = false })
     }
 
+    @objc private func willRestart() { updateRestart = true }
+
     func stop() async {
         active = false
         timer?.invalidate()
@@ -128,7 +134,7 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
         settingsWindow?.close()
         settingsWindow = nil
         model.button.button?.isEnabled = false
-        await model.shutdown()
+        await model.shutdown(restarting:updateRestart)
     }
 
     @objc func toggle() {
