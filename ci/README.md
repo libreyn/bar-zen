@@ -65,3 +65,17 @@ The legacy signed feed stays frozen. The new bundle uses appcast-v2.xml and its 
 - Publish only a successful rehearsal of the same SHA. The artifact expires after seven days. If absent, rehearse again. If a draft or tag exists, inspect it before recovery. Never force a tag or overwrite a published asset.
 - For a regression, merge a fix or revert and ship a higher version. Do not downgrade the feed.
 - Run the two local suites with `python3 -B Tests/test_delivery.py` and `python3 -B Tests/test_release.py`. Keep the app check and release workflow pinned to the same reviewed zen-workflows commit.
+
+## Optional Zen Suite plugin
+
+After the standalone workflow finishes, the separate **Zen Suite plugin** workflow
+checks for a successful publication on main. It builds the exact released commit
+using an immutable Zen Suite SDK revision, signs and notarizes the module in
+this repository's release environment, then verifies it on a clean Mac before
+adding one API 1 arm64 dylib to the same release. The standalone job does not
+wait for this workflow. The plugin has no Sparkle key and cannot replace an
+existing asset. A failure leaves standalone downloads and updates untouched.
+
+For an initial backfill or retry, dispatch **Zen Suite plugin** on main. It
+selects only the latest published stable release. Confirm its tag and SHA first.
+An existing plugin is a no-op. A changed SDK requires a new reviewed pin.
