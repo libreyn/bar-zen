@@ -1,6 +1,7 @@
 name: macOS
 on:
   pull_request:
+    types: [opened, synchronize, reopened, converted_to_draft, ready_for_review]
   workflow_dispatch:
     inputs:
       operation:
@@ -66,15 +67,20 @@ jobs:
         run: python3 -B ci/reuse.py
 
   test:
+    name: test (${{ matrix.runner }}, ${{ matrix.major }})
     needs: reuse
     if: ${{ !cancelled() && needs.reuse.outputs.verified != 'true' && inputs.operation != 'publish' }}
     strategy:
       fail-fast: false
+      # Omit the two required jobs on drafts. A skipped job can satisfy
+      # branch protection. Ready PRs and manual runs use all three images.
       matrix:
-        include:
-          - { runner: macos-15, major: 15 }
-          - { runner: macos-26, major: 26 }
-          - { runner: xcode-27, major: 27 }
+        include: >-
+          ${{ fromJSON(
+            github.event_name == 'pull_request' && github.event.pull_request.draft == true &&
+            '[{"runner":"macos-15","major":15}]' ||
+            '[{"runner":"macos-15","major":15},{"runner":"macos-26","major":26},{"runner":"xcode-27","major":27}]'
+          ) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:

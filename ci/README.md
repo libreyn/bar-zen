@@ -50,7 +50,9 @@ Use the exact `sparkleSigningAccount` in ZenApp.json. Never generate a replaceme
 
 ## Manual release
 
-A merge never publishes an app. Pull requests exercise all supported CI platforms. A release reuses the successful checks only when the Git tree of each tested checkout matches the current protected main. Otherwise it runs the full matrix. No PR archive is used to build the app.
+A merge never publishes an app. Run the local checks while developing. Draft PRs run only macOS 15 for early feedback. Marking the PR ready for review starts macOS 15, macOS 26 and Xcode 27. Subsequent pushes to a ready PR repeat the full matrix. All three checks remain required for merge. Converting back to draft cancels the active PR run and returns to the single image. Manual tests still run the full matrix.
+
+A release reuses the successful checks only when the Git tree of each tested checkout matches the current protected main. Otherwise it runs the full matrix. No PR archive is used to build the app.
 
 1. Open Actions and run the build workflow on main. Select **rehearse**, the desired patch, minor or major increment, and the latest stable tag including its v prefix. For unattended use supply the expected main SHA. The default **test** operation has no release authority.
 2. Confirm the signing job passed. Rehearsal builds a fresh archive, verifies the digest on an isolated signing Mac, notarizes the disk image, checks Gatekeeper and signs the feed and update. It does not publish. Record the run ID from the Actions URL.
