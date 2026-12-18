@@ -68,10 +68,11 @@ Left-click the status icon and confirm the hidden icon grid opens. Press Escape 
 | BZ-010 | Full | Retry an individual failed move or menu | [Feedback](SettingsTests/LayoutRecoveryTests.swift), [Displays](CoreTests/BarDisplayTests.swift) |
 | BZ-011 | Full | Restore a verified layout after relaunch | [Saved layout](SettingsTests/LayoutRecoveryTests.swift) |
 | BZ-012 | Full | Recover after permission loss or shortcut conflict | [Pause](SettingsTests/LayoutRecoveryTests.swift) |
+| BZ-013 | Smoke | Type to find a hidden icon | [Panel search](SettingsTests/PanelSearchTests.swift) |
 
 ## 4. Run the cases
 
-Start `./Tests/Live/status-item.sh --fixture` in a separate terminal session. Keep it running. It provides **BarZenStatusProbe**, a checkmark with a harmless menu. For BZ-005, also run `./Tests/Live/status-item.sh --neighbor` in another session for **BarZenNeighbor**, a diamond. These fixtures expire after ten minutes. The no-argument command runs a separate, short-lived arrival check.
+Start `./Tests/Live/status-item.sh --fixture` in a separate terminal session. Keep it running. It provides **BarZenStatusProbe**, a checkmark with a harmless menu. For BZ-005 and BZ-013, also run `./Tests/Live/status-item.sh --neighbor` in another session for **BarZenNeighbor**, a diamond. These fixtures expire after ten minutes. The no-argument command runs a separate, short-lived arrival check.
 
 Allow five seconds for each placement unless specified. Before each case confirm the current state in **Layout** and on the actual menu bar. A tile in **Hidden** alone does not prove its icon disappeared. Use only the fixtures for moving or opening items. If a fixture is already saved in a personal layout, use a clean test account instead of changing an unknown preference.
 
@@ -136,6 +137,12 @@ Repeat BZ-008 with the diamond visible. After returning, pause and check its rel
 Only change permissions with explicit authorization on an isolated Mac. With the checkmark hidden, revoke Accessibility for BarZen during the BZ-008 settling interval. Return to Layout immediately. Within five seconds confirm hiding pauses, the divider expands, edits and resume are blocked and selections persist. Restore access. Wait ten seconds, confirm no automatic folding, then resume once and verify placement. Repeat with Layout closed until the next timer tick. Restore the checkmark and initial permission state.
 
 On a test account with a known conflict for Control-Option-Command-H, launch BarZen. Check that hiding stays paused. Release the test shortcut and click **Retry**. Verify **Resume Hiding** becomes available and hiding stays paused until selected. Restore the original shortcut configuration. Mark each unavailable setup BLOCKED.
+
+### BZ-013 · Type to find a hidden icon
+
+1. Hide both probes as in BZ-001. Record their order. Open the panel and immediately type `BarZen` without clicking a text field. Both probes must remain in the results. Use ↑ and ↓ to highlight **BarZenNeighbor**. Press Return. Only the diamond menu should open. Dismiss it and verify the diamond folds again.
+2. Reopen the panel. The original title and full grid should return. Type `StatusProbe` and click the result to open the checkmark menu. Dismiss it. Reopen and type `BarZenNoSuchProbe`. Check for **No matching icons**. Return must leave the panel open without invoking any menu.
+3. Delete the query. Confirm the original order. Type a partial name, press Escape and reopen. The panel should be unfiltered. Type again and verify ⌘, opens Layout while filtering. Restore both probes before quitting them. If the panel loses focus before input, record the interruption and retry from an unopened panel.
 
 ## 5. Clean up
 

@@ -7,13 +7,35 @@ struct Dashboard: View {
     @Environment(\.colorScheme) var scheme
     @State private var frames = [String:CGRect]()
     @State private var destination: String?
-    var shown: [Tile] { model.tiles.filter { model.hidden[$0.id] != nil } }
+    @State private var search = PanelSearch()
+    var hidden: [Tile] { model.tiles.filter { model.hidden[$0.id] != nil } }
     var fill: Color { .primary.opacity(scheme == .dark ? 0.075 : 0.05) }
 
     var body: some View {
+        let hidden = self.hidden
+        let canSearch = model.canManage && !hidden.isEmpty
+        let shown = search.results(in: hidden)
+        let selected = search.target(in: hidden)?.owner
         VStack(spacing: 10) {
             HStack {
-                Text("BarZen").font(.system(size:15,weight:.semibold))
+                ZStack(alignment: .leading) {
+                    if !search.active {
+                        Text("BarZen").font(.system(size:15,weight:.semibold))
+                    }
+                    if canSearch {
+                        PanelSearchInput(
+                            edit: { search.edit($0, in: self.hidden) },
+                            move: { search.move(forward: $0, in: self.hidden) },
+                            submit: {
+                                guard let target = search.target(in: self.hidden) else { return }
+                                model.open(target.window, owner: target.owner)
+                            }
+                        ).frame(maxWidth: .infinity)
+                    }
+                }
+                if selected != nil {
+                    Text("↑↓  ↩").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+                }
                 if model.busy { ProgressView().controlSize(.small) }
                 Spacer()
                 ZenSettingsButton(action: openSettings)
@@ -35,6 +57,10 @@ struct Dashboard: View {
             LayoutFeedback(model: model)
             if !model.supported {
                 Button("Open Settings…", action: openSettings)
+            } else if search.active && shown.isEmpty {
+                Text("No matching icons").foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity).padding(.vertical, 20)
+                    .background(fill, in: RoundedRectangle(cornerRadius: 13))
             } else if shown.isEmpty {
                 VStack(spacing:10) {
                     Image(systemName:"menubar.arrow.up.rectangle").font(.system(size:27)).foregroundStyle(.secondary)
@@ -44,20 +70,25 @@ struct Dashboard: View {
             } else {
                 let cols = model.size == .large ? 3 : 4
                 let rows = (shown.count + cols - 1) / cols
-                ScrollView {
-                    LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:cols),spacing:6) {
-                        ForEach(shown) { tile in
-                            Cell(model:model,tile:tile,frames:frames,destination:$destination)
-                                .background(GeometryReader { geo in
-                                    Color.clear.preference(key:CellBounds.self,
-                                        value:[tile.id:geo.frame(in:.named("grid"))])
-                                })
-                        }
-                    }.padding(6)
-                        .coordinateSpace(name:"grid")
-                        .onPreferenceChange(CellBounds.self) { frames = $0 }
-                }.frame(height:min(288,CGFloat(rows * (model.size.rawValue + 36) + 8)))
-                    .background(fill,in:RoundedRectangle(cornerRadius:13))
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:cols),spacing:6) {
+                            ForEach(shown) { tile in
+                                Cell(model:model,tile:tile,frames:frames,destination:$destination,
+                                     searching:search.active,selected:selected == tile.id)
+                                    .background(GeometryReader { geo in
+                                        Color.clear.preference(key:CellBounds.self,
+                                            value:[tile.id:geo.frame(in:.named("grid"))])
+                                    })
+                            }
+                        }.padding(6)
+                            .coordinateSpace(name:"grid")
+                            .onPreferenceChange(CellBounds.self) { frames = $0 }
+                    }.frame(height:min(288,CGFloat(rows * (model.size.rawValue + 36) + 8)))
+                    .onChange(of: selected) { _, id in
+                        if let id { proxy.scrollTo(id) }
+                    }
+                }.background(fill,in:RoundedRectangle(cornerRadius:13))
             }
             if model.showsHidingControls {
                 Button {
@@ -72,6 +103,9 @@ struct Dashboard: View {
                 }.buttonStyle(.plain).disabled(model.paused && (!model.canManage || model.busy || model.activeMenu))
             }
         }.padding(12).frame(width:326).zenPanelStyle()
+            .onChange(of: canSearch) { _, allowed in
+                if !allowed { search = PanelSearch() }
+            }
     }
 
 }
@@ -340,6 +374,8 @@ private struct Cell: View {
     let tile: Tile
     let frames: [String:CGRect]
     @Binding var destination: String?
+    let searching: Bool
+    let selected: Bool
     @State private var hover = false
     @GestureState private var offset = CGSize.zero
     var body: some View {
@@ -353,10 +389,10 @@ private struct Cell: View {
             .contentShape(Rectangle())
             .opacity(tile.running ? 1 : 0.42)
             .overlay(RoundedRectangle(cornerRadius:10)
-                .strokeBorder(Color.accentColor.opacity(destination == tile.id ? 0.9 : 0),lineWidth:2))
+                .strokeBorder(Color.accentColor.opacity(selected || destination == tile.id ? 0.9 : 0),lineWidth:2))
             .offset(offset)
             .zIndex(offset == .zero ? 0 : 1)
-            .help(tile.running ? tile.name+" · Drag to reorder" : tile.name+" · Not running")
+            .help(tile.running ? tile.name + (searching ? "" : " · Drag to reorder") : tile.name+" · Not running")
             .onHover { hover = $0 }
             .gesture(DragGesture(minimumDistance:5,coordinateSpace:.named("grid"))
                 .updating($offset) { drag, state, _ in state = drag.translation }
@@ -368,9 +404,9 @@ private struct Cell: View {
                     if let id = frames.first(where: { $0.value.contains(drag.location) })?.key, tile.id != id {
                         model.reorder(tile.id,id)
                     }
-                })
+                }, including: searching ? .none : .all)
             .onTapGesture { if let id = tile.keys.first { model.open(id, owner: tile.id) } }
-            .accessibilityAddTraits(.isButton)
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction { if let id = tile.keys.first { model.open(id, owner: tile.id) } }
             .contextMenu {
                 ForEach(Array(tile.keys.enumerated()),id:\.element) { pair in
