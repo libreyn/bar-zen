@@ -1,4 +1,5 @@
 """Verify release gates without network, real credentials, or a write token."""
+import json
 import os
 from pathlib import Path
 import re
@@ -224,7 +225,15 @@ class ReuseTests(unittest.TestCase):
     def test_required_matrix_and_partial_retries(self):
         workflows = r.ROOT / ".github/workflows"
         build = (workflows / "build.yml").read_text()
-        self.assertEqual(set(re.findall(r"runner: ([\w-]+), major:", build)), reuse.RUNNERS)
+        modes = re.findall(r"'(\[\{.*?\}\])'", build)
+        draft, full = map(json.loads, modes)
+        self.assertEqual(draft, [{"runner": "macos-15", "major": 15}])
+        self.assertEqual({entry["runner"] for entry in full}, reuse.RUNNERS)
+        self.assertEqual([(entry["runner"], entry["major"]) for entry in full],
+                         [("macos-15", 15), ("macos-26", 26), ("xcode-27", 27)])
+        self.assertIn("github.event_name == 'pull_request' && github.event.pull_request.draft == true &&", build)
+        self.assertIn("types: [opened, synchronize, reopened, converted_to_draft, ready_for_review]", build)
+        self.assertIn("name: test (${{ matrix.runner }}, ${{ matrix.major }})", build)
         self.assertIn("  pull_request:", build)
         self.assertIn("github.event.pull_request.number || 0", build)
         self.assertIn("steps.source.outputs.tree", build)
