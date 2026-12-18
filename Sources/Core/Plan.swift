@@ -227,6 +227,7 @@ public struct ArrivalCheck {
     }
 }
 
-public func canStartDrag(buttonsDown: Bool, modifiersDown: Bool, idle: TimeInterval) -> Bool {
-    !buttonsDown && !modifiersDown && idle >= 0.2
+public func canStartDrag(buttonsDown: Bool, modifiersDown: Bool, idle: TimeInterval,
+                         automatic: Bool = false) -> Bool {
+    !buttonsDown && !modifiersDown && idle >= (automatic ? 0.8 : 0.2)
 }

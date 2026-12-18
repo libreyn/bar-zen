@@ -69,6 +69,7 @@ Left-click the status icon and confirm the hidden icon grid opens. Press Escape 
 | BZ-011 | Full | Restore a verified layout after relaunch | [Saved layout](SettingsTests/LayoutRecoveryTests.swift) |
 | BZ-012 | Full | Recover after permission loss or shortcut conflict | [Pause](SettingsTests/LayoutRecoveryTests.swift) |
 | BZ-013 | Smoke | Type to find a hidden icon | [Panel search](SettingsTests/PanelSearchTests.swift) |
+| BZ-014 | Full | Update a folded group and protect pointer input | [Placement](SettingsTests/PlacementStabilityTests.swift) |
 
 ## 4. Run the cases
 
@@ -143,6 +144,14 @@ On a test account with a known conflict for Control-Option-Command-H, launch Bar
 1. Hide both probes as in BZ-001. Record their order. Open the panel and immediately type `BarZen` without clicking a text field. Both probes must remain in the results. Use ↑ and ↓ to highlight **BarZenNeighbor**. Press Return. Only the diamond menu should open. Dismiss it and verify the diamond folds again.
 2. Reopen the panel. The original title and full grid should return. Type `StatusProbe` and click the result to open the checkmark menu. Dismiss it. Reopen and type `BarZenNoSuchProbe`. Check for **No matching icons**. Return must leave the panel open without invoking any menu.
 3. Press ⌘A and Delete. Confirm the entire query clears and the original order returns. Type a partial name, press Escape and reopen. The panel should be unfiltered. Type again and verify ⌘, opens Layout while filtering. Restore both probes before quitting them. If the panel loses focus before input, record the interruption and retry from an unopened panel.
+
+### BZ-014 · Recheck placement after an update
+
+Use a disposable profile with two authorized builds on a local Sparkle test feed. The source build must include the restart handler. Never install a public update for this test. Mark unavailable steps BLOCKED.
+
+1. Hide the checkmark and diamond. Record their window IDs, the visible order and the saved layout. Update and relaunch with both probe processes running. Confirm both fold again without **Retry** and without a series of individual restore moves during shutdown. Confirm the saved choices and visible order match. Pause and verify both probes return to their original neighbors.
+2. Reproduce one transient refusal during launch. Let the owner recover after **Still visible** appears. Allow two idle timer checks. Confirm only the missed probe is retried and the folded sibling stays hidden. For a permanent refusal, repeat BZ-010. Pause during the wait and verify no retry until resume.
+3. During automatic placement move the pointer over a blank area, scroll and hold Shift. No new move should start during input. After releasing all controls, allow idle time. Verify the pointer stays at its last position and input remains responsive. Try both menu buttons on a probe and repeat on a secondary display. Record any jump or unexpected click as a failure. Restore both probes before quitting.
 
 ## 5. Clean up
 

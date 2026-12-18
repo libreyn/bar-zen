@@ -54,6 +54,8 @@ final class Manager: ObservableObject {
     var skipped: Set<UInt32> { Set(failedOwners.keys) }
     private var deferredLayout = false
     private var retryAfter: TimeInterval?
+    private var hiddenRetry = HiddenRetry()
+    private var resumingGroup = false
     private var layoutRecovery = LayoutRecovery()
     private var arrivals = ArrivalCheck()
     var closePanel: () -> Void = {}
@@ -135,7 +137,15 @@ final class Manager: ObservableObject {
         // AppKit saves the divider's last folded position. On a fresh launch
         // it may put unrelated items on the hidden side before the first scan.
         // Keep the user's button position, reset only the internal divider.
-        UserDefaults.standard.removeObject(forKey:"NSStatusItem Preferred Position Boundary")
+        // A clean Sparkle restart can reuse the last verified group once.
+        let restart = defaults.double(forKey:"updateBoundary")
+        defaults.removeObject(forKey:"updateBoundary")
+        resumingGroup = restart > 0 && !paused && trusted && !defaults.bool(forKey:"unclean")
+        if resumingGroup {
+            UserDefaults.standard.set(restart, forKey:"NSStatusItem Preferred Position Boundary")
+        } else {
+            UserDefaults.standard.removeObject(forKey:"NSStatusItem Preferred Position Boundary")
+        }
         UserDefaults.standard.register(defaults: ["NSStatusItem Preferred Position BarZen": 240,
                                      "NSStatusItem Preferred Position Boundary": 10000])
         button.autosaveName = "BarZen"
@@ -155,12 +165,18 @@ final class Manager: ObservableObject {
 
     /// Let an in-flight drag finish before recovering the original positions.
     /// Keep the divider alive until all asynchronous work has completed.
-    func shutdown() async {
+    func shutdown(restarting: Bool = false) async {
+        let keepGroup = canKeepGroupOnExit(restarting:restarting)
         generation += 1
         for job in Array(pending.values) { await job.value }
         if supported {
             let wasPaused = defaults.bool(forKey: "paused")
-            if !origins.isEmpty && ZenPermissions.live.isTrusted {
+            if keepGroup && preserveGroupForUpdate() {
+                // Removing the divider reveals the group. Keep the original
+                // neighbors for a later pause or ordinary quit.
+                let position = UserDefaults.standard.double(forKey:"NSStatusItem Preferred Position Boundary")
+                defaults.set(position, forKey:"updateBoundary")
+            } else if !origins.isEmpty && ZenPermissions.live.isTrusted {
                 await withCheckedContinuation { continuation in
                     recover { continuation.resume() }
                 }
@@ -171,6 +187,25 @@ final class Manager: ObservableObject {
             NSStatusBar.system.removeStatusItem(divider)
         }
         NSStatusBar.system.removeStatusItem(button)
+    }
+
+    func canKeepGroupOnExit(restarting: Bool) -> Bool {
+        restarting && folded && !paused && canManage && failedOwners.isEmpty &&
+        !busy && !activeMenu && !deferredLayout && retryAfter == nil
+    }
+
+    private func preserveGroupForUpdate() -> Bool {
+        guard readAccess() else { return false }
+        let rows = Item.bar()
+        guard let wall = rows.first(where: { $0.id == dividerID }),
+              let handle = rows.first(where: { $0.id == buttonID && $0.visible }),
+              abs(wall.point.y - handle.point.y) < 5, wall.frame.minX < handle.frame.minX else { return false }
+        let slots = placementRows(rows, boundary:wall).map {
+            Slot($0.id, $0.key, left:$0.frame.midX < wall.frame.minX)
+        }
+        return ordering(rows) == nil && slots.contains(where: \.left) &&
+            currentLayout.matches(slots, visible:Set(rows.filter(\.visible).map(\.id)),
+                                  folded:folded, dormant:absentAtLaunch ?? [])
     }
 
     // Focus changes, timer ticks and user actions must observe the same transition.
@@ -245,6 +280,11 @@ final class Manager: ObservableObject {
         }
     }
 
+    private func clearFailures() {
+        failedOwners.removeAll()
+        hiddenRetry = HiddenRetry()
+    }
+
     private func skip(_ item: Item) {
         guard let key = item.key else { return }
         failedOwners[item.id] = key
@@ -280,7 +320,7 @@ final class Manager: ObservableObject {
         defaults.set(order, forKey: "order")
         defaults.set(customLayout, forKey: "customLayout")
         menuFailure = nil
-        failedOwners.removeAll()
+        clearFailures()
         message = nil
         if paused { refresh() } else { apply() }
     }
@@ -341,7 +381,7 @@ final class Manager: ObservableObject {
             busy = false
             refresh()
             guard token == generation else { return }
-            failedOwners.removeAll()
+            clearFailures()
             arrivals = ArrivalCheck()
             apply(keepFolded:true)
         }
@@ -363,9 +403,9 @@ final class Manager: ObservableObject {
     // Yield instead of rescanning the entire bar while the user is working.
     // The regular timer can start a fresh pass after a long gesture.
     private func waitForInput(_ token: Int) async -> Bool {
-        for _ in 0..<8 {
+        for _ in 0..<12 {
             guard token == generation, checkAccess() else { return false }
-            if dragInputIsIdle() { return true }
+            if dragInputIsIdle(automatic:!activeMenu) { return true }
             try? await Task.sleep(for:.milliseconds(100))
         }
         if token == generation && !paused { deferredLayout = true }
@@ -389,7 +429,7 @@ final class Manager: ObservableObject {
                 try? await Task.sleep(for:.milliseconds(260))
             } else {
                 guard generation == token, checkAccess() else { return }
-                if !dragInputIsIdle() { deferredLayout = true; return }
+                if !dragInputIsIdle(automatic:true) { deferredLayout = true; return }
                 skip(source)
             }
         }
@@ -464,7 +504,7 @@ final class Manager: ObservableObject {
         expand()
         message = reason
         menuFailure = nil
-        failedOwners.removeAll()
+        clearFailures()
         guard !services.isPreview else { finished?(); return }
         button.button?.toolTip = reason ?? "BarZen · Hiding paused"
         guard !origins.isEmpty, canManage, readAccess() else { finished?(); return }
@@ -509,9 +549,9 @@ final class Manager: ObservableObject {
         let previous = trusted
         checkAccess()
         if previous != trusted { refresh() }
-        guard !services.isPreview, !busy, !activeMenu else { return }
+        guard !services.isPreview, !busy, !activeMenu else { hiddenRetry.next([]); return }
         if !paused && canManage {
-            guard dragInputIsIdle() else { return }
+            guard dragInputIsIdle(automatic:true) else { hiddenRetry.next([]); return }
             if let deadline = retryAfter, ProcessInfo.processInfo.systemUptime < deadline { return }
             if deferredLayout || retryAfter != nil {
                 apply(keepFolded:true)
@@ -527,6 +567,7 @@ final class Manager: ObservableObject {
         }
         let membershipChanged = ids != lastIDs || extras != lastExtras
         reconcileFailures(rows)
+        hiddenRetry.reconcile(failedOwners)
         if membershipChanged {
             lastExtras = extras
             lastIDs = ids
@@ -535,7 +576,7 @@ final class Manager: ObservableObject {
         if paused && layoutRecovery.waiting {
             var slots: [Slot]?
             var repairable = Set<UInt32>()
-            if canManage, dragInputIsIdle(),
+            if canManage, dragInputIsIdle(automatic:true),
                let boundary = rows.first(where: { $0.id == dividerID }),
                let handle = rows.first(where: { $0.id == buttonID && $0.visible }),
                abs(boundary.point.y - handle.point.y) < 5, boundary.frame.minX < handle.frame.minX {
@@ -559,6 +600,17 @@ final class Manager: ObservableObject {
             return
         }
         let hiding = Set(hidden.keys)
+        let candidates = rows.compactMap { item -> HiddenRetry.Candidate? in
+            guard let owner = failedOwners[item.id], item.key == owner, hiding.contains(owner),
+                  item.visible, abs(item.point.y - boundary.point.y) < 5 else { return nil }
+            return .init(id:item.id, owner:owner, pid:item.pid, frame:item.frame, divider:boundary.frame)
+        }
+        guard dragInputIsIdle(automatic:true) else { hiddenRetry.next([]); return }
+        if let retry = hiddenRetry.next(candidates) {
+            failedOwners.removeValue(forKey:retry)
+            apply(keepFolded:true)
+            return
+        }
         let skipping = skipped
         let mismatch = rows.contains { item in
             guard abs(item.frame.midY - boundary.point.y) < 5 else { return false }
@@ -580,7 +632,7 @@ final class Manager: ObservableObject {
         deferredLayout = false
         // Explicit edits and resume grant a fresh attempt. A targeted retry
         // or unrelated launch must leave other failures alone.
-        if !keepFolded { failedOwners.removeAll() }
+        if !keepFolded { clearFailures() }
         if hidden.isEmpty && origins.isEmpty && !customLayout {
             expand()
             message = nil
@@ -675,11 +727,26 @@ final class Manager: ObservableObject {
             guard let boundary = all.first(where: { $0.id == dividerID }),
                   let handle = all.first(where: { $0.id == buttonID }), handle.visible,
                   abs(boundary.point.y - handle.point.y) < 5, boundary.frame.minX < handle.frame.minX else {
+                if resumingGroup {
+                    resumingGroup = false
+                    resetDivider()
+                    continue
+                }
                 recover("Hold ⌘ and drag BarZen closer to the clock, then resume.", transientLayout:true); return
             }
             let bar = placementRows(all, boundary:boundary)
             let slots = bar.map { Slot($0.id, $0.key, left:$0.frame.midX < boundary.frame.minX) }
-            guard let step = check.confirmed(plan(effectiveSlots(slots,skipping:skipped),hiding:Set(hidden.keys))) else { continue }
+            let step = plan(effectiveSlots(slots,skipping:skipped),hiding:Set(hidden.keys))
+            if resumingGroup {
+                resumingGroup = false
+                // A saved offset is only a hint. Discard it before attempting
+                // to restore any unrelated item on the wrong side.
+                if !currentLayout.acceptsUpdateBoundary(slots) {
+                    resetDivider()
+                    continue
+                }
+            }
+            guard let step = check.confirmed(step) else { continue }
             switch step {
             case .stop:
                 if !reset {
@@ -717,9 +784,12 @@ final class Manager: ObservableObject {
                     let rows = placementRows(after, boundary:wall) + after.filter { $0.id == buttonID }
                     guard let source = bypassSource(for:target, boundary:wall, rows:rows,
                                                     state:&foldedBypass) else { break }
-                    guard dragInputIsIdle() else { deferredLayout = true; return }
+                    guard dragInputIsIdle(automatic:true) else { deferredLayout = true; return }
                     remember(target, owner:owner, in:after)
-                    guard await drag(source, beside:target, left:false, dividerID:dividerID) else { break }
+                    guard await drag(source, beside:target, left:false, dividerID:dividerID) else {
+                        if token == generation { deferredLayout = true }
+                        return
+                    }
                 }
                 guard token == generation else { return }
                 let late = missed.filter { !retrying.contains($0.id) }
@@ -740,7 +810,7 @@ final class Manager: ObservableObject {
                 }
                 // A held mouse prevents a Command-drag. Wait for the user's
                 // gesture to finish instead of consuming the retry budget.
-                if !dragInputIsIdle() { continue }
+                if !dragInputIsIdle(automatic:true) { continue }
                 if !left && !origins.contains(where: { $0.owner == owner && $0.window == id }) {
                     // Only repair live, identified arrivals. Never record the
                     // wrong side of the divider as their original position.
@@ -768,20 +838,26 @@ final class Manager: ObservableObject {
                         if let source = bypassSource(for:item, boundary:boundary,
                                                      rows:bar + [handle], state:&bypass) {
                             attempted.remove(id)
-                            _ = await drag(source, beside:item, left:false, dividerID:dividerID)
+                            guard await drag(source, beside:item, left:false, dividerID:dividerID) else {
+                                if token == generation { deferredLayout = true }
+                                return
+                            }
                             try? await Task.sleep(for:.milliseconds(280))
                             continue
                         }
                         if retrying.insert(id).inserted {
                             attempted.remove(id)
-                            _ = await drag(item,beside:handle,left:true)
+                            guard await drag(item,beside:handle,left:true) else {
+                                if token == generation { deferredLayout = true }
+                                return
+                            }
                             try? await Task.sleep(for:.milliseconds(280))
                             continue
                         }
                     }
                     if left {
                         skip(item)
-                        origins.removeAll { $0.window == id && $0.owner == owner }
+                        // Keep the original neighbor through a delayed retry.
                         continue
                     }
                     if !reset { reset = true; attempted.removeAll(); resetDivider(); continue }
@@ -799,9 +875,10 @@ final class Manager: ObservableObject {
                 let destination = retrying.contains(id) ? (first ?? boundary) : boundary
                 let moved = await drag(item,beside:destination,left:true)
                 if !moved && generation == token {
-                    // A held mouse or an unresponsive owner should not reveal other icons.
+                    // No event was sent. The owner did not refuse a move.
                     guard checkAccess() else { return }
-                    try? await Task.sleep(for:.milliseconds(300))
+                    deferredLayout = true
+                    return
                 }
             }
         }
@@ -837,7 +914,7 @@ final class Manager: ObservableObject {
                   let handle = all.first(where: { $0.id == buttonID && $0.visible }) else { return }
             let borrowed = folded && !item.visible
             if !item.visible {
-                guard !paused, await drag(item, beside:handle, left:true) else { return }
+                guard !paused, await drag(item, beside:handle, left:true, automatic:false) else { return }
             }
             if let target = await settled(item, visible:true, token:token) {
                 let before = target.openWindows()
@@ -856,7 +933,7 @@ final class Manager: ObservableObject {
             guard let source = rows.first(where: { $0.id == id && $0.pid == original.pid && $0.key == owner }) else { return }
             if let divider = rows.first(where: { $0.id == dividerID }) {
                 if source.frame.maxX <= divider.frame.minX { return }
-                if await drag(source, beside:divider, left:true),
+                if await drag(source, beside:divider, left:true, automatic:false),
                    await settled(source, visible:false, token:token) != nil { return }
             }
             if generation == token {
