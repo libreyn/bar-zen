@@ -127,7 +127,7 @@ final class Manager: ObservableObject {
         if let data = defaults.data(forKey:"origins") {
             origins = (try? JSONDecoder().decode([Origin].self,from:data)) ?? []
         }
-        hidden = defaults.dictionary(forKey:"hidden") as? [String:String] ?? [:]
+        hidden = BundleMigration.currentLabels(defaults.dictionary(forKey: "hidden") as? [String: String] ?? [:])
         paused = defaults.bool(forKey:"paused")
         order = defaults.stringArray(forKey:"order") ?? []
         size = Scale(rawValue: defaults.integer(forKey:"size")) ?? .medium
@@ -228,7 +228,8 @@ final class Manager: ObservableObject {
                 let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier:key)
                 icon = group.first?.app?.icon ?? url.map { NSWorkspace.shared.icon(forFile:$0.path) }
             }
-            return Tile(id:key, name:group.first?.name ?? hidden[key] ?? key,
+            let name = BundleMigration.displayName(for: key, live: group.first?.name, saved: hidden[key])
+            return Tile(id:key, name:name,
                         icon:icon ?? NSWorkspace.shared.icon(for:.applicationBundle),
                         keys:group.map(\.id))
         }

@@ -12,7 +12,19 @@ enum BundleMigration {
 
     static func run(defaults: UserDefaults = .standard, source: String = previous, target: String = current) {
         let existing = defaults.persistentDomain(forName: target) ?? [:]
-        guard existing[marker] == nil, let old = defaults.persistentDomain(forName: source) else { return }
+        var changes = [String: Any]()
+        if existing[marker] == nil, let old = defaults.persistentDomain(forName: source) {
+            changes = importedValues(from: old, preserving: existing)
+        }
+        if let hidden = (changes["hidden"] ?? existing["hidden"]) as? [String: String] {
+            let labels = currentLabels(hidden)
+            if labels != hidden { changes["hidden"] = labels }
+        }
+        guard !changes.isEmpty else { return }
+        defaults.setPersistentDomain(existing.merging(changes) { _, updated in updated }, forName: target)
+    }
+
+    private static func importedValues(from old: [String: Any], preserving existing: [String: Any]) -> [String: Any] {
         var result = [String: Any]()
         for key in keys where existing[key] == nil {
             result[key] = old[key]
@@ -30,19 +42,41 @@ enum BundleMigration {
             }
         }
         result[marker] = true
-        defaults.setPersistentDomain(existing.merging(result) { current, _ in current }, forName: target)
+        return result
     }
 
     // Keep both persisted keys, but present only one tile for an imported pair
     // until both versions are actually running.
     static func dormantAliases(hidden: [String: String], live: Set<String>) -> [String: String] {
         var result = [String: String]()
-        for (old, new) in aliases where hidden[old] == hidden[new] {
+        let labels = currentLabels(hidden)
+        for (old, new) in aliases where labels[old] == labels[new] {
             if !live.contains(old) { result[old] = new }
             else if !live.contains(new) { result[new] = old }
         }
         return result
     }
+
+    // Both bundle generations keep their shipped IDs. Only exact historical
+    // defaults are eligible for a rename, including in offline layout copies.
+    static func currentLabels(_ hidden: [String: String]) -> [String: String] {
+        var labels = hidden
+        for (id, label) in hidden {
+            labels[id] = displayName(for: id, live: nil, saved: label)
+        }
+        return labels
+    }
+
+    static func displayName(for id: String, live: String?, saved: String?) -> String {
+        guard let rename = names[aliases[id] ?? id] else { return live ?? saved ?? id }
+        let label = saved ?? live ?? rename.current
+        return label == rename.previous ? rename.current : label
+    }
+
+    private static let names: [String: (previous: String, current: String)] = [
+        "com.thezensuite.AltTabZen": ("AltTabZen", "SwitchZen"),
+        "com.thezensuite.CmdVZen": ("CmdVZen", "ClipboardZen")
+    ]
 
     // Users can update the three utilities independently.
     private static let aliases = [

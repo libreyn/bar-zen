@@ -3,21 +3,21 @@ import Policy
 
 final class RecoveryTests: XCTestCase {
     private let hidden: Set<String> = ["com.openai.codex"]
-    private let cmd = Slot(7861, "com.thezensuite.CmdVZen", left: false)
+    private let clipboard = Slot(7861, "com.thezensuite.CmdVZen", left: false)
     private let chat = Slot(1564, "com.openai.codex", left: false)
 
-    func testChatGPTBehindCmdVZen() {
+    func testChatGPTBehindClipboardZen() {
         var recovery = Bypass()
-        XCTAssertEqual(recovery.next(target: chat.id, divider: 7906, between: [cmd], hiding: hidden), cmd.id)
+        XCTAssertEqual(recovery.next(target: chat.id, divider: 7906, between: [clipboard], hiding: hidden), clipboard.id)
         XCTAssertEqual(recovery.next(target: chat.id, divider: 7906, between: [], hiding: hidden), 7906)
         XCTAssertNil(recovery.next(target: chat.id, divider: 7906, between: [], hiding: hidden))
     }
 
     func testRefusedMoveCannotLoop() {
         var recovery = Bypass()
-        XCTAssertEqual(recovery.next(target: chat.id, divider: 1, between: [cmd], hiding: hidden), cmd.id)
+        XCTAssertEqual(recovery.next(target: chat.id, divider: 1, between: [clipboard], hiding: hidden), clipboard.id)
         for _ in 0..<100 {
-            XCTAssertNil(recovery.next(target: chat.id, divider: 1, between: [cmd], hiding: hidden))
+            XCTAssertNil(recovery.next(target: chat.id, divider: 1, between: [clipboard], hiding: hidden))
         }
     }
 
@@ -25,7 +25,7 @@ final class RecoveryTests: XCTestCase {
         for key: String? in [nil,"com.apple.menuextra.airdrop","com.openai.codex"] {
             var recovery = Bypass()
             let barrier = Slot(9,key,left:false)
-            XCTAssertNil(recovery.next(target: chat.id, divider: 1, between: [barrier,cmd], hiding: hidden))
+            XCTAssertNil(recovery.next(target: chat.id, divider: 1, between: [barrier,clipboard], hiding: hidden))
         }
     }
 

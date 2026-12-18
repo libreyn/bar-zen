@@ -12,7 +12,8 @@ struct SavedLayout: Codable, Equatable {
               let layout = try? JSONDecoder().decode(Self.self, from: data),
               Set(layout.order).count == layout.order.count,
               layout.hidden["barzen:handle"] == nil else { return nil }
-        return layout
+        return Self(hidden: BundleMigration.currentLabels(layout.hidden),
+                    order: layout.order, custom: layout.custom)
     }
 
     // Require every sibling of a hidden app to be behind the folded boundary.

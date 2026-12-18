@@ -221,7 +221,7 @@ final class LayoutRecoveryTests: XCTestCase {
         let model = try fixture()
         let old = "dev.chanjeon.CmdVZen"
         let new = "com.thezensuite.CmdVZen"
-        model.hidden = [old: "CmdVZen", new: "CmdVZen"]
+        model.hidden = [old: "CmdVZen", new: "ClipboardZen"]
         model.order = [old, new, model.handleKey]
         model.customLayout = true
         for owner in [old, new] {
@@ -232,7 +232,7 @@ final class LayoutRecoveryTests: XCTestCase {
         let both = BundleMigration.dormantAliases(hidden: model.hidden, live: [old, new])
         XCTAssertNil(both[old])
         XCTAssertNil(both[new])
-        let tile = Tile(id: new, name: "CmdVZen", icon: model.tiles[0].icon, keys: [7])
+        let tile = Tile(id: new, name: "ClipboardZen", icon: model.tiles[0].icon, keys: [7])
         model.tiles = [tile]
         model.toggle(tile)
         XCTAssertTrue(model.hidden.isEmpty)

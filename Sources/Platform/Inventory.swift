@@ -47,7 +47,11 @@ struct Item {
     let visible: Bool
     var extra: SystemExtra?
     var element: AXUIElement?
-    var name: String { extra?.name ?? app?.localizedName ?? key ?? "Unknown" }
+    var name: String {
+        if let extra { return extra.name }
+        guard let key else { return app?.localizedName ?? "Unknown" }
+        return BundleMigration.displayName(for: key, live: app?.localizedName, saved: nil)
+    }
     var key: String? {
         if let extra { return extra.key }
         guard let app, let bundle = app.bundleIdentifier, !bundle.hasPrefix("com.apple."),
