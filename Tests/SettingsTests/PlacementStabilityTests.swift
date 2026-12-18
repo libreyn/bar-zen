@@ -106,6 +106,26 @@ final class PlacementStabilityTests: XCTestCase {
         XCTAssertFalse(shouldRestoreCursor(live:CGPoint(x:-1,y:700), synthetic:far, unchanged:true, displays:screens))
     }
 
+    func testLatePressAfterWarpCannotBecomeTheReleaseOrigin() {
+        let origin = CGPoint(x:315.5,y:340.5)
+        let corner = CGPoint(x:1512 - 1.0/64, y:982 - 1.0/64)
+        var sample = CursorGuard(origin:origin, synthetic:CGPoint(x:20000,y:20000), activity:3,
+                                 displays:[CGRect(x:0,y:0,width:1512,height:982)])
+        XCTAssertNil(sample.correction(at:origin, activity:3))
+        XCTAssertEqual(sample.correction(at:corner, activity:3), origin)
+        XCTAssertNil(sample.correction(at:CGPoint(x:315,y:340), activity:3))
+        XCTAssertEqual(sample.correction(at:corner, activity:3), origin)
+        XCTAssertNil(sample.correction(at:origin, activity:4))
+        XCTAssertNil(sample.correction(at:corner, activity:4))
+    }
+
+    func testUnrelatedMotionPermanentlyEndsTheSample() {
+        let target = CGPoint(x:400,y:18)
+        var sample = CursorGuard(origin:.zero, synthetic:target, activity:10, displays:[])
+        XCTAssertNil(sample.correction(at:CGPoint(x:180,y:70),activity:10))
+        XCTAssertNil(sample.correction(at:target,activity:10))
+    }
+
     func testNeverWarpOverPhysicalInputOrAnUnrelatedPoint() {
         let release = CGPoint(x:120, y:12)
         XCTAssertTrue(shouldRestoreCursor(live:release, synthetic:release, unchanged:true))

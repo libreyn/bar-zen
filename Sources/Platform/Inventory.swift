@@ -39,26 +39,63 @@ private func pointerActivity() -> UInt32 {
     return types.reduce(0) { $0 &+ CGEventSource.counterForEventType(.hidSystemState, eventType:$1) }
 }
 
-// WindowServer routes status-item moves at the session level. Wait briefly
-// for our own event, never warp blindly or undo intervening physical input.
-private func postInPlace(_ event: CGEvent, displays: [CGRect]) {
+// WindowServer can deliver a clamped press several milliseconds late,
+// including after the first warp. Recheck before sampling the next origin.
+// Physical input or an unrelated point ends ownership of this sample.
+struct CursorGuard {
+    let origin: CGPoint
+    let synthetic: CGPoint
+    let activity: UInt32
+    let displays: [CGRect]
+    private(set) var interrupted = false
+
+    mutating func correction(at live: CGPoint, activity current: UInt32) -> CGPoint? {
+        guard !interrupted else { return nil }
+        guard current == activity else { interrupted = true; return nil }
+        // Quartz rounds the warp to a pixel even on a Retina display.
+        if abs(live.x - origin.x) < 1 && abs(live.y - origin.y) < 1 { return nil }
+        guard shouldRestoreCursor(live:live, synthetic:synthetic, unchanged:true, displays:displays)
+        else { interrupted = true; return nil }
+        return origin
+    }
+
+    mutating func check() {
+        guard !interrupted, let live = CGEvent(source:nil)?.location else { return }
+        if let point = correction(at:live, activity:pointerActivity()) {
+            CGWarpMouseCursorPosition(point)
+        }
+    }
+}
+
+private func postInPlace(_ event: CGEvent, to pid: pid_t, displays: [CGRect]) async {
     let display = CGMainDisplayID()
-    let concealed = CGDisplayHideCursor(display) == .success
+    var concealed = CGDisplayHideCursor(display) == .success
     defer { if concealed { CGDisplayShowCursor(display) } }
     let before = pointerActivity()
-    let origin = CGEvent(source:nil)?.location
-    let target = event.location
-    event.post(tap:.cgSessionEventTap)
-    guard let origin else { return }
-    for _ in 0..<8 {
-        guard let live = CGEvent(source:nil)?.location else { return }
-        if live == origin { usleep(250); continue }
-        if shouldRestoreCursor(live:live, synthetic:target, unchanged:before == pointerActivity(),
-                               displays:displays) {
-            CGWarpMouseCursorPosition(origin)
-        }
-        return
+    var sample = CGEvent(source:nil).map {
+        CursorGuard(origin:$0.location, synthetic:event.location, activity:before, displays:displays)
     }
+    let start = ProcessInfo.processInfo.systemUptime
+    event.post(tap:.cgSessionEventTap)
+    // Keep checking through both deliveries. The first drag on a quiet
+    // desktop can land only after the owner receives its copy.
+    while ProcessInfo.processInfo.systemUptime - start < 0.010 {
+        sample?.check()
+        if sample?.interrupted != false { break }
+        usleep(250)
+    }
+    event.postToPid(pid)
+    repeat {
+        sample?.check()
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        if concealed && (elapsed >= 0.018 || sample?.interrupted != false) {
+            CGDisplayShowCursor(display)
+            concealed = false
+        }
+        if elapsed >= 0.048 { break }
+        try? await Task.sleep(for:.microseconds(concealed ? 300 : 1000))
+    } while !Task.isCancelled
+    sample?.check()
 }
 
 struct Item {
@@ -132,10 +169,7 @@ func drag(_ source: Item, beside target: Item, left: Bool, dividerID: CGWindowID
     // Once down has been posted, always balance it with up.
     for event in [press, release] {
         event.setIntegerValueField(.eventSourceUserData,value:0x425A454E)
-        postInPlace(event, displays:displays)
-        try? await Task.sleep(for: .milliseconds(10))
-        event.postToPid(source.pid)
-        try? await Task.sleep(for: .milliseconds(38))
+        await postInPlace(event, to:source.pid, displays:displays)
     }
     return true
 }
