@@ -1,0 +1,78 @@
+name: One-time Zen Suite organization enrollment
+on: workflow_dispatch
+permissions: {}
+concurrency: zen-apple-enrollment
+jobs:
+  enroll:
+    if: >-
+      github.repository_id == '1497761757' && github.repository_owner_id == '369294035' &&
+      github.repository == 'thezensuite/bar-zen' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.actor_id == '2738575' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment: release
+    steps:
+      - name: Prepare the organization-only GitHub Secrets API request
+        shell: bash
+        env:
+          APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
+          APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ENROLLMENT: ${{ secrets.ZEN_ONCE_BAR_HOST_V1 }}
+        run: |
+          set -eu
+          umask 077
+          /usr/bin/python3 -I - <<'PY'
+          import base64, ctypes, hashlib, hmac, json, os, re, sys, time, uuid
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+          def require(ok):
+              if not ok:
+                  sys.exit("Invalid enrollment prerequisites")
+
+          def decode(s):
+              return base64.b64decode(s, validate=True)
+
+          def prepare(context, values):
+              require(context["sha"] == os.environ["GITHUB_SHA"] and
+                      time.time() < context["expires"] <= time.time() + 1200)
+              require(values["APPLE_TEAM_ID"] == "QV4XXX873U")
+              require(all(v and not any(c in v for c in "\r\n\0") for v in values.values()))
+              require(str(uuid.UUID(values["ASC_ISSUER_ID"])) == values["ASC_ISSUER_ID"])
+              require(re.fullmatch("[A-Z0-9]{10}", values["ASC_KEY_ID"]))
+              require(decode(values["ASC_KEY_BASE64"]).startswith(b"-----BEGIN PRIVATE KEY-----"))
+              require(len(decode(values["APPLE_P12_BASE64"])) > 1000)
+              key = decode(context["key"])
+              require(len(key) == 32)
+              nonce = os.urandom(12)
+              sealed = nonce + AESGCM(key).encrypt(nonce, json.dumps(values).encode(), b"com.thezensuite.release.apple.v1")
+              body = base64.b64encode(sealed)
+              require(len(body) < 48000)
+              # Only GitHub can unwrap this API input. The organization key is fixed at review time.
+              public = decode("molPxA2lKCJzFQvT8SR/kcl8w7qVQFlaOrtRhtPuxSk=")
+              require(len(public) == 32)
+              sodium = ctypes.CDLL("libsodium.so.23")
+              require(sodium.sodium_init() >= 0)
+              out = ctypes.create_string_buffer(len(body) + 48)
+              require(sodium.crypto_box_seal(out, body, ctypes.c_ulonglong(len(body)), public) == 0)
+              proof = hmac.digest(decode(context["proof"]), out.raw, hashlib.sha256)
+              return proof + out.raw
+
+          try:
+              fields = ("APPLE_P12_BASE64","APPLE_P12_PASSWORD","APPLE_TEAM_ID","ASC_ISSUER_ID","ASC_KEY_BASE64","ASC_KEY_ID")
+              result = prepare(json.loads(os.environ["ENROLLMENT"]), {k: os.environ[k] for k in fields})
+              with open(os.environ["RUNNER_TEMP"] + "/github-put.bin", "xb") as output:
+                  output.write(result)
+          except BaseException:
+              sys.exit("Could not prepare the GitHub Secrets API request")
+          PY
+      - name: Hand off only the doubly sealed GitHub API input for immediate import
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: github-org-request
+          path: ${{ runner.temp }}/github-put.bin
+          retention-days: 1
+          if-no-files-found: error
