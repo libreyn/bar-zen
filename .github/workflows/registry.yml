@@ -56,7 +56,8 @@ jobs:
           audience = "/".join([endpoint, "bar-zen", tag[1:], item["digest"][7:]])
           url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&" + urllib.parse.urlencode({"audience":audience})
           def send(url, token, method):
-              request = urllib.request.Request(url, method=method, headers={"Authorization":"Bearer " + token})
+              request = urllib.request.Request(url, method=method, headers={"Authorization":"Bearer " + token,
+                  "User-Agent":"ZenSuite-Registry/1.0 (+https://github.com/thezensuite)"})
               handler = urllib.request.HTTPRedirectHandler()
               handler.redirect_request = lambda *args: None
               return urllib.request.build_opener(handler).open(request, timeout=30)
