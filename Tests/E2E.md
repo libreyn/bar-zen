@@ -142,7 +142,7 @@ On a test account with a known conflict for Control-Option-Command-H, launch Bar
 
 1. Hide both probes as in BZ-001. Record their order. Open the panel and immediately type `BarZen` without clicking a text field. Both probes must remain in the results. Use ↑ and ↓ to highlight **BarZenNeighbor**. Press Return. Only the diamond menu should open. Dismiss it and verify the diamond folds again.
 2. Reopen the panel. The original title and full grid should return. Type `StatusProbe` and click the result to open the checkmark menu. Dismiss it. Reopen and type `BarZenNoSuchProbe`. Check for **No matching icons**. Return must leave the panel open without invoking any menu.
-3. Delete the query. Confirm the original order. Type a partial name, press Escape and reopen. The panel should be unfiltered. Type again and verify ⌘, opens Layout while filtering. Restore both probes before quitting them. If the panel loses focus before input, record the interruption and retry from an unopened panel.
+3. Press ⌘A and Delete. Confirm the entire query clears and the original order returns. Type a partial name, press Escape and reopen. The panel should be unfiltered. Type again and verify ⌘, opens Layout while filtering. Restore both probes before quitting them. If the panel loses focus before input, record the interruption and retry from an unopened panel.
 
 ## 5. Clean up
 

@@ -81,6 +81,14 @@ final class PanelSearchTests: XCTestCase {
         XCTAssertEqual(actions, ["next", "previous", "submit"])
         editor.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
         XCTAssertEqual(query, "t")
+        editor.insertText("ail", replacementRange: NSRange(location: NSNotFound, length: 0))
+        let selectAll = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: .command, timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+            characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+        XCTAssertTrue(panel.performKeyEquivalent(with: selectAll))
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 4))
+        editor.deleteBackward(nil)
+        XCTAssertEqual(query, "")
         XCTAssertFalse(panel.isVisible)
     }
 

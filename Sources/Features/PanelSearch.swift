@@ -83,6 +83,18 @@ struct PanelSearchInput: NSViewRepresentable {
             }
         }
 
+        // The standalone menu bar app has no Edit menu to route Select All.
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if event.type == .keyDown,
+               event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
+               event.charactersIgnoringModifiers?.lowercased() == "a",
+               let editor = currentEditor(), window?.firstResponder === editor {
+                editor.selectAll(nil)
+                return true
+            }
+            return super.performKeyEquivalent(with: event)
+        }
+
         override func becomeFirstResponder() -> Bool {
             let accepted = super.becomeFirstResponder()
             updateCursor()
