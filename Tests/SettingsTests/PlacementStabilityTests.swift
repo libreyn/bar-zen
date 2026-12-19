@@ -96,40 +96,58 @@ final class PlacementStabilityTests: XCTestCase {
         XCTAssertFalse(canStartDrag(buttonsDown:false, modifiersDown:true, idle:5, automatic:true))
     }
 
-    func testOffscreenDragOnlyRestoresAnExactClampedPoint() {
-        let screens = [CGRect(x:-1920,y:0,width:1920,height:1080), CGRect(x:0,y:0,width:1512,height:982)]
-        let far = CGPoint(x:20000,y:20000)
-        let edge = CGPoint(x:1511,y:981)
-        XCTAssertTrue(shouldRestoreCursor(live:edge, synthetic:far, unchanged:true, displays:screens))
-        XCTAssertFalse(shouldRestoreCursor(live:edge, synthetic:far, unchanged:false, displays:screens))
-        XCTAssertFalse(shouldRestoreCursor(live:edge, synthetic:.zero, unchanged:true, displays:screens))
-        XCTAssertFalse(shouldRestoreCursor(live:CGPoint(x:-1,y:700), synthetic:far, unchanged:true, displays:screens))
+    private func markers() throws -> (DragRelay.Marker, DragRelay.Marker) {
+        let source = try XCTUnwrap(CGEventSource(stateID: .privateState))
+        func marker(_ type: CGEventType) throws -> DragRelay.Marker {
+            let event = try XCTUnwrap(CGEvent(mouseEventSource: source, mouseType: type,
+                                              mouseCursorPosition: CGPoint(x: 900, y: 18), mouseButton: .left))
+            return try XCTUnwrap(DragRelay.Marker(event, source: source))
+        }
+        return try (marker(.leftMouseDown), marker(.leftMouseUp))
     }
 
-    func testLatePressAfterWarpCannotBecomeTheReleaseOrigin() {
-        let origin = CGPoint(x:315.5,y:340.5)
-        let corner = CGPoint(x:1512 - 1.0/64, y:982 - 1.0/64)
-        var sample = CursorGuard(origin:origin, synthetic:CGPoint(x:20000,y:20000), activity:3,
-                                 displays:[CGRect(x:0,y:0,width:1512,height:982)])
-        XCTAssertNil(sample.correction(at:origin, activity:3))
-        XCTAssertEqual(sample.correction(at:corner, activity:3), origin)
-        XCTAssertNil(sample.correction(at:CGPoint(x:315,y:340), activity:3))
-        XCTAssertEqual(sample.correction(at:corner, activity:3), origin)
-        XCTAssertNil(sample.correction(at:origin, activity:4))
-        XCTAssertNil(sample.correction(at:corner, activity:4))
+    func testOnlyOwnNullMarkerCanForwardOneMouseEvent() throws {
+        let (press, release) = try markers()
+        XCTAssertEqual(press.signal.type, .null)
+        XCTAssertEqual(release.signal.type, .null)
+        let relay = DragRelay()
+        relay.pending = press
+        let other = try XCTUnwrap(press.signal.copy())
+        other.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()) + 1)
+        XCTAssertNil(relay.take(marker: other))
+        press.mouse.setIntegerValueField(.eventSourceUserData, value: press.tag)
+        XCTAssertNil(relay.take(marker: press.mouse))
+        XCTAssertNil(relay.take(marker: release.signal))
+        XCTAssertTrue(relay.take(marker: press.signal) === press.mouse)
+        XCTAssertNil(relay.take(marker: press.signal))
+        relay.pending = release
+        XCTAssertNil(relay.take(marker: press.signal))
+        XCTAssertTrue(relay.take(marker: release.signal) === release.mouse)
     }
 
-    func testUnrelatedMotionPermanentlyEndsTheSample() {
-        let target = CGPoint(x:400,y:18)
-        var sample = CursorGuard(origin:.zero, synthetic:target, activity:10, displays:[])
-        XCTAssertNil(sample.correction(at:CGPoint(x:180,y:70),activity:10))
-        XCTAssertNil(sample.correction(at:target,activity:10))
+    func testMissingPressMarkerDoesNotStartADrag() throws {
+        let (press, release) = try markers()
+        XCTAssertFalse(DragRelay.deliver(press, release, forward: { marker in
+            XCTAssertEqual(marker.mouse.type, .leftMouseDown)
+            return false
+        }, owner: { _ in XCTFail("No owner event without a matching press") }))
     }
 
-    func testNeverWarpOverPhysicalInputOrAnUnrelatedPoint() {
-        let release = CGPoint(x:120, y:12)
-        XCTAssertTrue(shouldRestoreCursor(live:release, synthetic:release, unchanged:true))
-        XCTAssertFalse(shouldRestoreCursor(live:release, synthetic:release, unchanged:false))
-        XCTAssertFalse(shouldRestoreCursor(live:CGPoint(x:119,y:14), synthetic:release, unchanged:true))
+    func testReleaseIsBoundedAndOwnerIsAlwaysBalanced() throws {
+        let (press, release) = try markers()
+        for failures in 0...2 {
+            var forwarded = [CGEventType]()
+            var owner = [CGEventType]()
+            XCTAssertTrue(DragRelay.deliver(press, release, forward: { marker in
+                let type = marker.mouse.type
+                forwarded.append(type)
+                if type == .leftMouseDown { return true }
+                XCTAssertEqual(owner, [.leftMouseDown])
+                return forwarded.count > failures + 1
+            }, owner: { owner.append($0.mouse.type) }))
+            XCTAssertEqual(forwarded, failures == 0 ? [.leftMouseDown, .leftMouseUp] :
+                                                      [.leftMouseDown, .leftMouseUp, .leftMouseUp])
+            XCTAssertEqual(owner, [.leftMouseDown, .leftMouseUp])
+        }
     }
 }
