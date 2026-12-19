@@ -70,6 +70,7 @@ Left-click the status icon and confirm the hidden icon grid opens. Press Escape 
 | BZ-012 | Full | Recover after permission loss or shortcut conflict | [Pause](SettingsTests/LayoutRecoveryTests.swift) |
 | BZ-013 | Smoke | Type to find a hidden icon | [Panel search](SettingsTests/PanelSearchTests.swift) |
 | BZ-014 | Full | Update a folded group and protect pointer input | [Placement](SettingsTests/PlacementStabilityTests.swift) |
+| BZ-015 | Full | Hide and reorder with a stationary pointer | [Relay](SettingsTests/PlacementStabilityTests.swift), [Sampler](Live/Pointer.swift) |
 
 ## 4. Run the cases
 
@@ -152,6 +153,13 @@ Use a disposable profile with two authorized builds on a local Sparkle test feed
 1. Hide the checkmark and diamond. Record their window IDs, the visible order and the saved layout. Update and relaunch with both probe processes running. Confirm both fold again without **Retry** and without a series of individual restore moves during shutdown. Confirm the saved choices and visible order match. Pause and verify both probes return to their original neighbors.
 2. Reproduce one transient refusal during launch. Let the owner recover after **Still visible** appears. Allow two idle timer checks. Confirm only the missed probe is retried and the folded sibling stays hidden. For a permanent refusal, repeat BZ-010. Pause during the wait and verify no retry until resume.
 3. During automatic placement move the pointer over a blank area, scroll and hold Shift. No new move should start during input. After releasing all controls, allow idle time. Verify the pointer stays at its last position and input remains responsive. Try both menu buttons on a probe and repeat on a secondary display. Record any jump or unexpected click as a failure. Restore both probes before quitting.
+
+### BZ-015 · Keep the pointer stationary throughout each move
+
+1. Start both probes as in BZ-005. Record their current order. Park the pointer in a blank area away from the menu bar. Use Accessibility actions or keyboard controls so the operator does not move the pointer. If unavailable, record BLOCKED.
+2. Run `swift Tests/Live/Pointer.swift` for each action. During its five-second window, hide the checkmark, then in a separate run reveal it. Repeat for a reorder and its inverse. Confirm each actual window changes sides or order during its sample interval. An unchanged layout is not a pass.
+3. Require zero samples away from the starting position, including transient jumps. Investigate unexpected input, clicks, cursor disappearance or stuck buttons. Repeat any run interrupted by physical input. Repeat on a second display when available.
+4. Interrupt placement before the press with a held modifier. Verify the new move waits. Release the modifier and confirm completion. Restore both probes to their original positions.
 
 ## 5. Clean up
 
