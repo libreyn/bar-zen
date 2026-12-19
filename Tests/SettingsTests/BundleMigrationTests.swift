@@ -13,17 +13,17 @@ final class BundleMigrationTests: XCTestCase {
         BundleMigration.run(defaults: defaults, source: source, target: target)
         XCTAssertNil(defaults.object(forKey: "paused"))
         defaults.setPersistentDomain(["paused": true, "customLayout": true, "unrelated": "skip",
-                                      "hidden": ["io.github.chanjeon-dev.AltTabZen": "SwitchZen"],
-                                      "order": ["a", "io.github.chanjeon-dev.AltTabZen", "b"],
+                                      "hidden": ["dev.chanjeon.CmdVZen": "ClipboardZen"],
+                                      "order": ["a", "dev.chanjeon.CmdVZen", "b"],
                                       "SUEnableAutomaticChecks": false], forName: source)
         defaults.set(false, forKey: "customLayout")
         BundleMigration.run(defaults: defaults, source: source, target: target)
         XCTAssertTrue(defaults.bool(forKey: "paused"))
         XCTAssertFalse(defaults.bool(forKey: "customLayout"))
         XCTAssertEqual(defaults.object(forKey: "SUEnableAutomaticChecks") as? Bool, false)
-        XCTAssertEqual(defaults.dictionary(forKey: "hidden")?["com.thezensuite.SwitchZen"] as? String, "SwitchZen")
+        XCTAssertEqual(defaults.dictionary(forKey: "hidden")?["com.thezensuite.CmdVZen"] as? String, "ClipboardZen")
         XCTAssertEqual(defaults.stringArray(forKey: "order"),
-                       ["a", "io.github.chanjeon-dev.AltTabZen", "com.thezensuite.SwitchZen", "b"])
+                       ["a", "dev.chanjeon.CmdVZen", "com.thezensuite.CmdVZen", "b"])
         XCTAssertNil(defaults.object(forKey: "unrelated"))
         defaults.removeObject(forKey: "paused")
         BundleMigration.run(defaults: defaults, source: source, target: target)

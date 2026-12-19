@@ -44,9 +44,8 @@ enum BundleMigration {
         return result
     }
 
-    // Users can update the three utilities independently.
+    // Preserve aliases for independently updated utilities.
     private static let aliases = [
-        "io.github.chanjeon-dev.AltTabZen": "com.thezensuite.SwitchZen",
         "dev.chanjeon.CmdVZen": "com.thezensuite.CmdVZen"
     ]
 }
