@@ -17,87 +17,6 @@ func dragInputIsIdle(automatic: Bool = false) -> Bool {
                         modifiersDown:!modifiers.isEmpty, idle:idle, automatic:automatic)
 }
 
-func shouldRestoreCursor(live: CGPoint, synthetic: CGPoint, unchanged: Bool,
-                         displays: [CGRect] = []) -> Bool {
-    guard unchanged else { return false }
-    func matches(_ point: CGPoint) -> Bool {
-        abs(live.x - point.x) < 1 && abs(live.y - point.y) < 1
-    }
-    if matches(synthetic) { return true }
-    // WindowServer can clamp an offscreen press or a folded destination
-    // to a display edge. Never treat an arbitrary point as our event.
-    guard !displays.contains(where: { $0.contains(synthetic) }) else { return false }
-    return displays.contains { bounds in
-        matches(CGPoint(x:min(max(synthetic.x,bounds.minX),bounds.maxX - 1),
-                        y:min(max(synthetic.y,bounds.minY),bounds.maxY - 1)))
-    }
-}
-
-private func pointerActivity() -> UInt32 {
-    let types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-                                .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
-    return types.reduce(0) { $0 &+ CGEventSource.counterForEventType(.hidSystemState, eventType:$1) }
-}
-
-// WindowServer can deliver a clamped press several milliseconds late,
-// including after the first warp. Recheck before sampling the next origin.
-// Physical input or an unrelated point ends ownership of this sample.
-struct CursorGuard {
-    let origin: CGPoint
-    let synthetic: CGPoint
-    let activity: UInt32
-    let displays: [CGRect]
-    private(set) var interrupted = false
-
-    mutating func correction(at live: CGPoint, activity current: UInt32) -> CGPoint? {
-        guard !interrupted else { return nil }
-        guard current == activity else { interrupted = true; return nil }
-        // Quartz rounds the warp to a pixel even on a Retina display.
-        if abs(live.x - origin.x) < 1 && abs(live.y - origin.y) < 1 { return nil }
-        guard shouldRestoreCursor(live:live, synthetic:synthetic, unchanged:true, displays:displays)
-        else { interrupted = true; return nil }
-        return origin
-    }
-
-    mutating func check() {
-        guard !interrupted, let live = CGEvent(source:nil)?.location else { return }
-        if let point = correction(at:live, activity:pointerActivity()) {
-            CGWarpMouseCursorPosition(point)
-        }
-    }
-}
-
-private func postInPlace(_ event: CGEvent, to pid: pid_t, displays: [CGRect]) async {
-    let display = CGMainDisplayID()
-    var concealed = CGDisplayHideCursor(display) == .success
-    defer { if concealed { CGDisplayShowCursor(display) } }
-    let before = pointerActivity()
-    var sample = CGEvent(source:nil).map {
-        CursorGuard(origin:$0.location, synthetic:event.location, activity:before, displays:displays)
-    }
-    let start = ProcessInfo.processInfo.systemUptime
-    event.post(tap:.cgSessionEventTap)
-    // Keep checking through both deliveries. The first drag on a quiet
-    // desktop can land only after the owner receives its copy.
-    while ProcessInfo.processInfo.systemUptime - start < 0.010 {
-        sample?.check()
-        if sample?.interrupted != false { break }
-        usleep(250)
-    }
-    event.postToPid(pid)
-    repeat {
-        sample?.check()
-        let elapsed = ProcessInfo.processInfo.systemUptime - start
-        if concealed && (elapsed >= 0.018 || sample?.interrupted != false) {
-            CGDisplayShowCursor(display)
-            concealed = false
-        }
-        if elapsed >= 0.048 { break }
-        try? await Task.sleep(for:.microseconds(concealed ? 300 : 1000))
-    } while !Task.isCancelled
-    sample?.check()
-}
-
 struct Item {
     let id: CGWindowID
     let pid: pid_t
@@ -129,7 +48,7 @@ struct Item {
     }
 }
 
-// Status items need the same drag at the session and in the owner app,
+// Status items need the same drag downstream of the session tap and in the owner app,
 // including a window number (Quartz field 51) for a button behind the notch.
 // Route the down event away from unrelated visible controls.
 func drag(_ source: Item, beside target: Item, left: Bool, dividerID: CGWindowID? = nil,
@@ -152,26 +71,20 @@ func drag(_ source: Item, beside target: Item, left: Bool, dividerID: CGWindowID
         }
         return e
     }
-    // Accessibility reads may have taken long enough for either window to
-    // move or disappear. Revalidate both ends without another AX round trip.
-    var ids = [CGDirectDisplayID](repeating:0, count:16)
-    var count: UInt32 = 0
-    CGGetActiveDisplayList(UInt32(ids.count), &ids, &count)
-    let displays = ids.prefix(Int(count)).map { CGDisplayBounds($0) }
-    let current = Item.scan()
-    func unchanged(_ item: Item) -> Bool {
-        current.contains { $0.id == item.id && $0.pid == item.pid &&
-            $0.frame == item.frame && $0.visible == item.visible }
-    }
-    guard unchanged(source), unchanged(target),
-          let press = make(true), let release = make(false),
-          ZenPermissions.live.isTrusted, dragInputIsIdle(automatic:automatic) else { return false }
-    // Once down has been posted, always balance it with up.
+    guard !Task.isCancelled, let press = make(true), let release = make(false) else { return false }
     for event in [press, release] {
         event.setIntegerValueField(.eventSourceUserData,value:0x425A454E)
-        await postInPlace(event, to:source.pid, displays:displays)
     }
-    return true
+    return await DragRelay.send(press:press, release:release, to:source.pid) {
+        // Recheck both windows after waiting for the relay and before pressing.
+        let current = Item.scan()
+        func unchanged(_ item: Item) -> Bool {
+            current.contains { $0.id == item.id && $0.pid == item.pid &&
+                $0.frame == item.frame && $0.visible == item.visible }
+        }
+        return unchanged(source) && unchanged(target) && ZenPermissions.live.isTrusted &&
+            dragInputIsIdle(automatic:automatic)
+    }
 }
 
 extension Item {
